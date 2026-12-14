@@ -99,59 +99,80 @@ export async function enrichLeadsWebsites(params: {
   if (queue.length === 0) return;
 
   const batchSize = 4;
+  const batches: ScrapedLead[][] = [];
   for (let i = 0; i < queue.length; i += batchSize) {
-    await controller.waitIfPaused();
-    if (controller.isStopped()) break;
+    batches.push(queue.slice(i, i + batchSize));
+  }
 
-    const batch = queue.slice(i, i + batchSize);
-    onProgress({
-      keywordIndex,
-      totalKeywords,
-      currentKeyword,
-      gridIndex: 0,
-      totalGrids: 1,
-      currentPage: 1,
-      message: `Extracting emails & socials from websites (${Math.min(i + batch.length, queue.length)}/${queue.length})...`,
-      phase: 'websites',
-    });
+  let completedCount = 0;
+  let batchCursor = 0;
+  const maxConcurrentBatches = 3;
 
-    try {
-      const wResp = await fetch('/api/scrape/website-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ urls: batch.map((b) => b.website) }),
+  async function batchWorker() {
+    while (batchCursor < batches.length) {
+      await controller.waitIfPaused();
+      if (controller.isStopped()) break;
+
+      const batchIndex = batchCursor++;
+      const batch = batches[batchIndex];
+
+      onProgress({
+        keywordIndex,
+        totalKeywords,
+        currentKeyword,
+        gridIndex: 0,
+        totalGrids: 1,
+        currentPage: 1,
+        message: `Scanning Home, Contact Us & About Us pages (${Math.min(completedCount + batch.length, queue.length)}/${queue.length})...`,
+        phase: 'websites',
       });
-      if (!wResp.ok) continue;
-      const wData = await wResp.json();
-      if (wData.success && Array.isArray(wData.results)) {
-        wData.results.forEach((res: WebsiteEnrichmentResult, idx: number) => {
-          const target = batch[idx];
-          if (!target || !res) return;
-          target.websiteScraped = true;
-          target.email1 = res.emails?.[0] || '';
-          target.email2 = res.emails?.[1] || '';
-          target.facebook = res.socialLinks?.facebook || '';
-          target.instagram = res.socialLinks?.instagram || '';
-          target.linkedin = res.socialLinks?.linkedin || '';
-          target.youtube = res.socialLinks?.youtube || '';
-          target.tiktok = res.socialLinks?.tiktok || '';
-          target.twitter = res.socialLinks?.twitter || '';
-          target.yelp = res.socialLinks?.yelp || '';
-          target.whatsapp = res.socialLinks?.whatsapp || '';
-          target.telegram = res.socialLinks?.telegram || '';
-          target.pinterest = res.socialLinks?.pinterest || '';
-          target.snapchat = res.socialLinks?.snapchat || '';
-          target.favicon_url = res.favicon_url || '';
-          target.logo_url = res.logo_url || '';
-          target.facebook_pixel_id = res.facebook_pixel_id || '';
-          target.gtm_container_id = res.gtm_container_id || '';
+
+      try {
+        const wResp = await fetch('/api/scrape/website-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urls: batch.map((b) => b.website) }),
         });
-        onLeadsUpdate([...allLeads], keywordIndex);
+        if (wResp.ok) {
+          const wData = await wResp.json();
+          if (wData.success && Array.isArray(wData.results)) {
+            wData.results.forEach((res: WebsiteEnrichmentResult, idx: number) => {
+              const target = batch[idx];
+              if (!target || !res) return;
+              target.websiteScraped = true;
+              const emails = Array.isArray(res.emails) ? res.emails.filter(Boolean) : [];
+              target.email1 = emails[0] || target.email1 || '';
+              target.email2 = emails[1] || (emails[0] && target.email2 !== emails[0] ? target.email2 : '') || '';
+              target.facebook = res.socialLinks?.facebook || target.facebook || '';
+              target.instagram = res.socialLinks?.instagram || target.instagram || '';
+              target.linkedin = res.socialLinks?.linkedin || target.linkedin || '';
+              target.youtube = res.socialLinks?.youtube || target.youtube || '';
+              target.tiktok = res.socialLinks?.tiktok || target.tiktok || '';
+              target.twitter = res.socialLinks?.twitter || target.twitter || '';
+              target.yelp = res.socialLinks?.yelp || target.yelp || '';
+              target.whatsapp = res.socialLinks?.whatsapp || target.whatsapp || '';
+              target.telegram = res.socialLinks?.telegram || target.telegram || '';
+              target.pinterest = res.socialLinks?.pinterest || target.pinterest || '';
+              target.snapchat = res.socialLinks?.snapchat || target.snapchat || '';
+              target.favicon_url = res.favicon_url || target.favicon_url || '';
+              target.logo_url = res.logo_url || target.logo_url || '';
+              target.facebook_pixel_id = res.facebook_pixel_id || target.facebook_pixel_id || '';
+              target.gtm_container_id = res.gtm_container_id || target.gtm_container_id || '';
+            });
+            onLeadsUpdate([...allLeads], keywordIndex);
+          }
+        }
+      } catch {
+        // continue on batch failure
+      } finally {
+        completedCount += batch.length;
       }
-    } catch {
-      // continue on batch failure
     }
   }
+
+  await Promise.all(
+    Array.from({ length: Math.min(maxConcurrentBatches, batches.length) }, () => batchWorker())
+  );
 }
 
 export async function runScrapeJob(params: {
@@ -334,7 +355,9 @@ export async function runScrapeJob(params: {
 
           offset += 20;
           page++;
-          await sleep(Math.max(400, settings.delayMs + Math.random() * 350));
+          if (!settings.scrapeWebsite && settings.delayMs > 0) {
+            await sleep(settings.delayMs + Math.random() * 250);
+          }
         } catch {
           consecutiveEmpty++;
           if (consecutiveEmpty >= 2) break;

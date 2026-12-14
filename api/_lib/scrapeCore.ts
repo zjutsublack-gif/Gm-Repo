@@ -203,6 +203,16 @@ const EMAIL_BLACKLIST_EXACT = new Set([
   'name@example.com',
 ]);
 
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&commat;/gi, '@')
+    .replace(/&period;/gi, '.')
+    .replace(/\\u0040/gi, '@')
+    .replace(/%40/gi, '@');
+}
+
 function cleanAndDedupeEmails(rawEmails: string[], siteHostname = ''): string[] {
   const validPattern = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
   const seen = new Set<string>();
@@ -211,6 +221,8 @@ function cleanAndDedupeEmails(rawEmails: string[], siteHostname = ''): string[] 
   for (const raw of rawEmails) {
     const email = raw.trim().replace(/^['"`<]+|['"`>.,;:!?]+$/g, '').toLowerCase();
     if (!email || !validPattern.test(email)) continue;
+    const tld = email.split('.').pop() || '';
+    if (/^\d+$/.test(tld)) continue; // filter package versions like pkg@1.2.3
     if (EMAIL_BLACKLIST_EXT.test(email)) continue;
     if (EMAIL_BLACKLIST_DOMAINS.test(email)) continue;
     if (EMAIL_BLACKLIST_EXACT.has(email)) continue;
@@ -236,12 +248,16 @@ function cleanAndDedupeEmails(rawEmails: string[], siteHostname = ''): string[] 
 
 function extractDetailsFromHtml(html: string, baseUrl: URL, target: WebsiteEnrichmentResult) {
   const foundEmails: string[] = [];
-  const rawMatches = html.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi) || [];
+  const decodedHtml = decodeHtmlEntities(html);
+
+  // Raw email pattern across raw & decoded HTML
+  const rawMatches = decodedHtml.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi) || [];
   foundEmails.push(...rawMatches);
 
-  const mailtoRegex = /href=["']mailto:([^"'?]+)/gi;
+  // mailto: links (quoted or unquoted)
+  const mailtoRegex = /mailto:([^\s"'<>?&#]+)/gi;
   let m: RegExpExecArray | null;
-  while ((m = mailtoRegex.exec(html)) !== null) {
+  while ((m = mailtoRegex.exec(decodedHtml)) !== null) {
     try {
       foundEmails.push(decodeURIComponent(m[1]).trim());
     } catch {
@@ -249,17 +265,25 @@ function extractDetailsFromHtml(html: string, baseUrl: URL, target: WebsiteEnric
     }
   }
 
+  // data-email / email attrs
   const attrEmailRegex = /(?:data-email|email|mail)=["']([^"']+@[^"']+)["']/gi;
-  while ((m = attrEmailRegex.exec(html)) !== null) {
+  while ((m = attrEmailRegex.exec(decodedHtml)) !== null) {
     foundEmails.push(m[1]);
   }
 
-  const obfRegex = /[a-zA-Z0-9._%+-]+\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|＠)\s*[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
-  const obfMatches = html.match(obfRegex) || [];
+  // [at] / (at) / {at} + optional [dot] obfuscation
+  const obfRegex =
+    /[a-zA-Z0-9._%+-]+\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\}|＠)\s*[a-zA-Z0-9.-]+(?:\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*[a-zA-Z]{2,}|\.[a-zA-Z]{2,})/gi;
+  const obfMatches = decodedHtml.match(obfRegex) || [];
   for (const obf of obfMatches) {
-    foundEmails.push(obf.replace(/\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|＠)\s*/gi, '@'));
+    foundEmails.push(
+      obf
+        .replace(/\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\}|＠)\s*/gi, '@')
+        .replace(/\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*/gi, '.')
+    );
   }
 
+  // Cloudflare email protection
   const cfRegex = /(?:data-cfemail=["']|\/cdn-cgi\/l\/email-protection#)([a-fA-F0-9]{4,})/gi;
   while ((m = cfRegex.exec(html)) !== null) {
     const decoded = decodeCloudflareEmail(m[1]);
@@ -301,14 +325,24 @@ function extractDetailsFromHtml(html: string, baseUrl: URL, target: WebsiteEnric
   while ((m = ldRegex.exec(html)) !== null) {
     try {
       const parsed = JSON.parse(m[1]);
-      const sameAs = parsed.sameAs || parsed['@graph']?.[0]?.sameAs;
-      if (Array.isArray(sameAs)) {
-        for (const item of sameAs) {
-          if (typeof item !== 'string') continue;
-          for (const [key, pattern] of Object.entries(socialMatchers)) {
-            const k = key as keyof WebsiteEnrichmentResult['socialLinks'];
-            if (!target.socialLinks[k] && pattern.test(item)) {
-              target.socialLinks[k] = normalizeSocialUrl(item);
+      const candidates = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed['@graph'])
+        ? [parsed, ...parsed['@graph']]
+        : [parsed];
+      for (const item of candidates) {
+        if (typeof item?.email === 'string') {
+          target.emails.push(item.email.replace(/^mailto:/i, ''));
+        }
+        const sameAs = item?.sameAs;
+        if (Array.isArray(sameAs)) {
+          for (const s of sameAs) {
+            if (typeof s !== 'string') continue;
+            for (const [key, pattern] of Object.entries(socialMatchers)) {
+              const k = key as keyof WebsiteEnrichmentResult['socialLinks'];
+              if (!target.socialLinks[k] && pattern.test(s)) {
+                target.socialLinks[k] = normalizeSocialUrl(s);
+              }
             }
           }
         }
@@ -357,29 +391,85 @@ function extractDetailsFromHtml(html: string, baseUrl: URL, target: WebsiteEnric
 }
 
 function discoverSubpages(html: string, baseUrl: URL): string[] {
-  const candidates: string[] = [];
-  const patterns = [/contact/i, /about/i, /team/i, /reach-us/i, /get-in-touch/i];
+  const baseRootHost = baseUrl.hostname.replace(/^www\./i, '').toLowerCase();
+  const baseCleanPath = baseUrl.pathname.replace(/\/+$/, '') || '/';
+
+  const contactLinks: string[] = [];
+  const aboutLinks: string[] = [];
+  const seenUrls = new Set<string>();
+
+  const contactPattern = /contact|get-in-touch|reach-us|enquir|inquir/i;
+  const aboutPattern = /about|who-we-are|our-firm|our-company|team|staff|attorney|lawyer/i;
+
   const anchorRegex = /<a\s+(?:[^>]*?\s+)?href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m: RegExpExecArray | null;
   while ((m = anchorRegex.exec(html)) !== null) {
-    const href = m[1];
-    const text = m[2] || '';
-    if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) continue;
-    if (patterns.some((p) => p.test(href) || p.test(text))) {
-      try {
-        const resolved = new URL(href, baseUrl.href);
-        if (resolved.origin === baseUrl.origin && resolved.href !== baseUrl.href) {
-          candidates.push(resolved.href);
-        }
-      } catch {
-        // ignore invalid url
+    const href = m[1].trim();
+    const text = (m[2] || '').replace(/<[^>]+>/g, ' ').trim();
+    if (
+      !href ||
+      href.startsWith('#') ||
+      href.startsWith('mailto:') ||
+      href.startsWith('tel:') ||
+      href.startsWith('javascript:')
+    ) {
+      continue;
+    }
+
+    try {
+      const resolved = new URL(href, baseUrl.href);
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
+      const resolvedRootHost = resolved.hostname.replace(/^www\./i, '').toLowerCase();
+      if (resolvedRootHost !== baseRootHost) continue;
+
+      const resolvedPath = resolved.pathname.replace(/\/+$/, '') || '/';
+      if (resolvedPath === baseCleanPath) continue;
+      if (/\.(pdf|jpg|jpeg|png|gif|svg|webp|zip|css|js)$/i.test(resolvedPath)) continue;
+
+      const normalizedHref = `${resolved.origin}${resolvedPath}${resolved.search}`;
+      if (seenUrls.has(normalizedHref)) continue;
+
+      if (contactPattern.test(href) || contactPattern.test(text)) {
+        seenUrls.add(normalizedHref);
+        contactLinks.push(resolved.href);
+      } else if (aboutPattern.test(href) || aboutPattern.test(text)) {
+        seenUrls.add(normalizedHref);
+        aboutLinks.push(resolved.href);
       }
+    } catch {
+      // ignore invalid url
     }
   }
-  return [...new Set(candidates)].slice(0, 1);
+
+  const chosen: string[] = [];
+  // Always prioritize contact us + about us links from the page
+  for (const c of contactLinks.slice(0, 2)) chosen.push(c);
+  for (const a of aboutLinks.slice(0, 2)) chosen.push(a);
+
+  // Add standard fallback paths if not already covered by discovered links
+  const fallbacks = ['/contact-us', '/contact', '/about-us', '/about'];
+  for (const path of fallbacks) {
+    if (chosen.length >= 4) break;
+    const candidate = `${baseUrl.origin}${path}`;
+    const alreadyHasSimilar = chosen.some((u) => {
+      try {
+        return new URL(u).pathname.replace(/\/+$/, '') === path;
+      } catch {
+        return false;
+      }
+    });
+    if (!alreadyHasSimilar) {
+      chosen.push(candidate);
+    }
+  }
+
+  return chosen.slice(0, 4);
 }
 
-async function fetchHtmlWithFallback(urlStr: string, timeoutMs = 4500): Promise<string | null> {
+async function fetchHtmlWithFallback(
+  urlStr: string,
+  timeoutMs = 4500
+): Promise<{ html: string; finalUrl: URL } | null> {
   const tryFetch = async (targetUrl: string) => {
     const resp = await fetch(targetUrl, {
       method: 'GET',
@@ -397,7 +487,14 @@ async function fetchHtmlWithFallback(urlStr: string, timeoutMs = 4500): Promise<
     ) {
       return null;
     }
-    return await resp.text();
+    const html = await resp.text();
+    let finalUrl: URL;
+    try {
+      finalUrl = new URL(resp.url || targetUrl);
+    } catch {
+      finalUrl = new URL(targetUrl);
+    }
+    return { html, finalUrl };
   };
 
   try {
@@ -437,33 +534,30 @@ export async function scrapeWebsiteDetails(rawUrl: string): Promise<WebsiteEnric
     gtm_container_id: '',
   };
 
-  const baseUrl = validatePublicHttpUrl(rawUrl);
-  if (!baseUrl) return result;
+  const initialUrl = validatePublicHttpUrl(rawUrl);
+  if (!initialUrl) return result;
 
-  const visited = new Set<string>();
-  const queue: string[] = [baseUrl.href];
+  // 1. Fetch Homepage first
+  const homeResp = await fetchHtmlWithFallback(initialUrl.href, 4500);
+  if (!homeResp) return result;
 
-  for (let i = 0; i < 2 && queue.length > 0; i++) {
-    const current = queue.shift()!;
-    if (visited.has(current)) continue;
-    visited.add(current);
+  const activeBaseUrl = homeResp.finalUrl;
+  extractDetailsFromHtml(homeResp.html, activeBaseUrl, result);
 
-    const html = await fetchHtmlWithFallback(current, 4500);
-    if (!html) continue;
-
-    extractDetailsFromHtml(html, baseUrl, result);
-
-    if (i === 0) {
-      const subpages = discoverSubpages(html, baseUrl);
-      for (const sub of subpages) {
-        if (!visited.has(sub) && !queue.includes(sub)) {
-          queue.push(sub);
-        }
+  // 2. Discover Contact Us / About Us links + fallback paths and fetch ALL in parallel
+  const subpages = discoverSubpages(homeResp.html, activeBaseUrl);
+  if (subpages.length > 0) {
+    const subResults = await Promise.all(
+      subpages.map((subUrl) => fetchHtmlWithFallback(subUrl, 4500))
+    );
+    for (const sub of subResults) {
+      if (sub?.html) {
+        extractDetailsFromHtml(sub.html, sub.finalUrl || activeBaseUrl, result);
       }
     }
   }
 
-  result.emails = cleanAndDedupeEmails(result.emails, baseUrl.hostname);
+  result.emails = cleanAndDedupeEmails(result.emails, activeBaseUrl.hostname);
   return result;
 }
 

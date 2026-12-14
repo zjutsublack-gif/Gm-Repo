@@ -87,6 +87,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         lead.city.toLowerCase().includes(q) ||
         lead.fullAddress.toLowerCase().includes(q) ||
         lead.email1.toLowerCase().includes(q) ||
+        lead.email2.toLowerCase().includes(q) ||
         lead.phoneStandardFormat.toLowerCase().includes(q)
       );
     });

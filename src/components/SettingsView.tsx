@@ -40,12 +40,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange }
             </label>
             <input
               type="number"
-              min={300}
+              min={0}
               max={10000}
               step={100}
               value={settings.delayMs}
               onChange={(e) =>
-                onChange({ ...settings, delayMs: Math.max(300, Number(e.target.value) || 900) })
+                onChange({ ...settings, delayMs: Math.max(0, Number(e.target.value) || 0) })
               }
               className="w-full px-3 py-2 text-xs font-mono-tabular rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F4F5F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#5B3DF5]"
             />
