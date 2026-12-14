@@ -9,7 +9,7 @@ import {
   handleScrapeMaps,
   handleScrapeWebsite,
   handleScrapeWebsiteBatch,
-} from './server/scrapeCore.ts';
+} from './api/_lib/scrapeCore.ts';
 
 dotenv.config();
 

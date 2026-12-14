@@ -1,4 +1,4 @@
-import { handleGeocode } from '../../server/scrapeCore';
+import { handleGeocode } from '../_lib/scrapeCore.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

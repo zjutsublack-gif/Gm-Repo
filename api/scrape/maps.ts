@@ -1,4 +1,4 @@
-import { handleScrapeMaps } from '../../server/scrapeCore';
+import { handleScrapeMaps } from '../_lib/scrapeCore.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

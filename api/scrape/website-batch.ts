@@ -1,4 +1,4 @@
-import { handleScrapeWebsiteBatch } from '../../server/scrapeCore';
+import { handleScrapeWebsiteBatch } from '../_lib/scrapeCore.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
