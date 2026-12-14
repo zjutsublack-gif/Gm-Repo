@@ -1,0 +1,231 @@
+import React, { useMemo, useState } from 'react';
+import { Trash2, Download, Upload, Search, FileSpreadsheet } from 'lucide-react';
+import type { ScrapeHistorySession, ScraperSettings } from '../types/lead';
+import { downloadCsv, downloadExcel } from '../lib/exporter';
+
+interface HistoryViewProps {
+  sessions: ScrapeHistorySession[];
+  settings: ScraperSettings;
+  onLoadSession: (session: ScrapeHistorySession) => void;
+  onDeleteSession: (id: string) => void;
+  onUpdateNote: (id: string, note: string) => void;
+}
+
+export const HistoryView: React.FC<HistoryViewProps> = ({
+  sessions,
+  settings,
+  onLoadSession,
+  onDeleteSession,
+  onUpdateNote,
+}) => {
+  const [searchNote, setSearchNote] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = searchNote.trim().toLowerCase();
+    const fromMs = dateFrom ? new Date(dateFrom).setHours(0, 0, 0, 0) : null;
+    const toMs = dateTo ? new Date(dateTo).setHours(23, 59, 59, 999) : null;
+
+    return sessions.filter((s) => {
+      if (fromMs !== null && s.createdAt < fromMs) return false;
+      if (toMs !== null && s.createdAt > toMs) return false;
+      if (!q) return true;
+      return (
+        s.note.toLowerCase().includes(q) ||
+        s.keywords.some((k) => k.toLowerCase().includes(q))
+      );
+    });
+  }, [sessions, searchNote, dateFrom, dateTo]);
+
+  return (
+    <div className="space-y-5">
+      {/* Filter Controls */}
+      <div className="p-4 border border-slate-200/80 dark:border-slate-800 rounded-2xl bg-white dark:bg-slate-900 flex flex-wrap items-end gap-4">
+        <div className="flex-1 min-w-[220px] space-y-1">
+          <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+            Search by note or keyword
+          </label>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchNote}
+              onChange={(e) => setSearchNote(e.target.value)}
+              placeholder="e.g. Austin roofing..."
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F4F5F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#5B3DF5]"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-xs font-medium text-slate-600 dark:text-slate-400">From</label>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            className="block px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F4F5F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#5B3DF5]"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-xs font-medium text-slate-600 dark:text-slate-400">To</label>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            className="block px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F4F5F7] dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#5B3DF5]"
+          />
+        </div>
+
+        {(searchNote || dateFrom || dateTo) && (
+          <button
+            onClick={() => {
+              setSearchNote('');
+              setDateFrom('');
+              setDateTo('');
+            }}
+            className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            Clear Filters
+          </button>
+        )}
+      </div>
+
+      {/* History List */}
+      {filtered.length === 0 ? (
+        <div className="border border-slate-200/80 dark:border-slate-800 rounded-2xl bg-white dark:bg-slate-900 py-16 px-6 text-center">
+          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            No saved scraping sessions
+          </h3>
+          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            Completed scrapes and cleared sessions are automatically archived to browser IndexedDB so you can reload or re-export them anytime.
+          </p>
+        </div>
+      ) : (
+        <div className="divide-y divide-slate-200/70 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-2xl bg-white dark:bg-slate-900 overflow-hidden">
+          {filtered.map((session) => (
+            <div
+              key={session.id}
+              className="p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 hover:bg-[#F7F8FA] dark:hover:bg-slate-800/30 transition-colors"
+            >
+              <div className="space-y-1 min-w-0">
+                {editingId === session.id ? (
+                  <form
+                    className="flex items-center gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onUpdateNote(session.id, noteDraft);
+                      setEditingId(null);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={noteDraft}
+                      onChange={(e) => setNoteDraft(e.target.value)}
+                      className="px-2.5 py-1 text-xs rounded-lg border border-[#5B3DF5] bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 w-64 focus:outline-none"
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      className="px-2.5 py-1 text-xs font-medium rounded-lg bg-[#111116] dark:bg-[#5B3DF5] text-white"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="px-2 py-1 text-xs text-slate-500"
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-3">
+                    <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {session.note || session.keywords.slice(0, 3).join(', ') || 'Untitled Session'}
+                    </h4>
+                    <button
+                      onClick={() => {
+                        setEditingId(session.id);
+                        setNoteDraft(session.note);
+                      }}
+                      className="text-xs text-slate-400 hover:text-[#5B3DF5]"
+                    >
+                      Rename
+                    </button>
+                  </div>
+                )}
+
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono-tabular">
+                  <span>{new Date(session.createdAt).toLocaleString()}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{session.uniqueLeads.toLocaleString()} leads</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{session.emailsFound.toLocaleString()} emails</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{session.phonesFound.toLocaleString()} phones</span>
+                  {session.avgSeoScore != null && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>Avg SEO {session.avgSeoScore}</span>
+                    </>
+                  )}
+                </div>
+
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-2xl">
+                  Queries: {session.keywords.join(', ')}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  onClick={() => onLoadSession(session)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-[#111116] dark:bg-white text-white dark:text-slate-900 hover:opacity-90"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Load
+                </button>
+                <button
+                  onClick={() =>
+                    downloadCsv(
+                      session.leads,
+                      settings,
+                      `bolt-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.csv`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  CSV
+                </button>
+                <button
+                  onClick={() =>
+                    downloadExcel(
+                      session.leads,
+                      settings,
+                      `bolt-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.xlsx`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Excel
+                </button>
+                <button
+                  onClick={() => onDeleteSession(session.id)}
+                  className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-400 hover:text-[#F97352] hover:border-[#F97352]/40"
+                  aria-label="Delete session"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
