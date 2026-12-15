@@ -22,7 +22,10 @@ import {
   Plus,
   Sun,
   Moon,
+  ShieldCheck,
+  LogOut,
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   InterruptedSessionState,
   ScrapedLead,
@@ -30,6 +33,7 @@ import type {
   ScraperSettings,
 } from './types/lead';
 import {
+  DEFAULT_SETTINGS,
   clearActiveLeads,
   deleteHistorySession,
   loadActiveLeads,
@@ -42,6 +46,16 @@ import {
   saveSettings,
 } from './lib/storage';
 import {
+  auth,
+  ensureUserProfile,
+  incrementUserScrapeStats,
+  isSuperAdminEmail,
+  saveCloudSessionSummary,
+  signOutUser,
+  subscribeUserProfile,
+  type UserProfile,
+} from './lib/firebase';
+import {
   enrichLeadsWebsites,
   parseKeywordList,
   parseUploadedKeywordText,
@@ -49,6 +63,8 @@ import {
   type ScrapeProgressUpdate,
 } from './lib/scraperClient';
 import { copyTsvForSheets, downloadCsv, downloadExcel } from './lib/exporter';
+import { AuthView } from './components/AuthView';
+import { AdminPanelView } from './components/AdminPanelView';
 import { DashboardView } from './components/DashboardView';
 import { ResultsTable, type QuickFilter } from './components/ResultsTable';
 import { LeadDetailDrawer } from './components/LeadDetailDrawer';
@@ -57,7 +73,7 @@ import { SeoInsightsView } from './components/SeoInsightsView';
 import { HistoryView } from './components/HistoryView';
 import { SettingsView } from './components/SettingsView';
 
-type ActiveTab = 'dashboard' | 'scraper' | 'insights' | 'history' | 'settings';
+type ActiveTab = 'dashboard' | 'scraper' | 'insights' | 'history' | 'settings' | 'admin';
 
 const TAB_TITLES: Record<ActiveTab, string> = {
   dashboard: 'Dashboard',
@@ -65,6 +81,7 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   insights: 'SEO Insights',
   history: 'History',
   settings: 'Settings',
+  admin: 'Admin Panel',
 };
 
 function formatElapsed(seconds: number): string {
@@ -74,14 +91,19 @@ function formatElapsed(seconds: number): string {
 }
 
 export default function App() {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
-  const [settings, setSettings] = useState<ScraperSettings>(() => loadSettings());
+  const [settings, setSettings] = useState<ScraperSettings>(() => ({ ...DEFAULT_SETTINGS }));
   const [keywordInput, setKeywordInput] = useState('');
   const [leads, setLeads] = useState<ScrapedLead[]>([]);
   const [sessions, setSessions] = useState<ScrapeHistorySession[]>([]);
-  const [interrupted, setInterrupted] = useState<InterruptedSessionState | null>(() =>
-    loadInterruptedSession()
-  );
+  const [interrupted, setInterrupted] = useState<InterruptedSessionState | null>(null);
 
   const [globalSearch, setGlobalSearch] = useState('');
   const [tableFilter, setTableFilter] = useState<QuickFilter>('all');
@@ -113,7 +135,93 @@ export default function App() {
   const pausedRef = useRef(false);
   const pauseResolverRef = useRef<(() => void) | null>(null);
 
-  // Sync theme class on <html>
+  const activeUid = firebaseUser?.uid || null;
+
+  // Firebase Auth listener + live Firestore UserProfile subscription
+  useEffect(() => {
+    let unsubProfile: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
+
+      // Stop any running scrape and clear previous user's in-memory workspace immediately
+      stoppedRef.current = true;
+      pausedRef.current = false;
+      pauseResolverRef.current?.();
+      pauseResolverRef.current = null;
+      setIsScraping(false);
+      setIsPaused(false);
+      setLeads([]);
+      setSessions([]);
+      setInterrupted(null);
+      setKeywordInput('');
+      setSelectedLead(null);
+      setAccountMenuOpen(false);
+      setActiveTab('dashboard');
+
+      setFirebaseUser(user);
+
+      if (!user) {
+        setUserProfile(null);
+        setAuthLoading(false);
+        setProfileLoading(false);
+        return;
+      }
+
+      if (!user.emailVerified) {
+        setUserProfile(null);
+        setAuthLoading(false);
+        setProfileLoading(false);
+        return;
+      }
+
+      setAuthLoading(false);
+      setProfileLoading(true);
+      setAuthError(null);
+
+      try {
+        const ensured = await ensureUserProfile(user);
+        setUserProfile(ensured);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to load user profile.');
+      }
+
+      unsubProfile = subscribeUserProfile(
+        user.uid,
+        (prof) => {
+          setUserProfile(prof);
+          setProfileLoading(false);
+        },
+        (err) => {
+          setAuthError(err.message);
+          setProfileLoading(false);
+        }
+      );
+    });
+
+    return () => {
+      unsubAuth();
+      if (unsubProfile) unsubProfile();
+    };
+  }, []);
+
+  // Immediately halt active scraping if user is blocked or loses active status
+  useEffect(() => {
+    if (userProfile?.status !== 'active' && isScraping) {
+      stoppedRef.current = true;
+      pausedRef.current = false;
+      pauseResolverRef.current?.();
+      pauseResolverRef.current = null;
+    }
+    if (userProfile?.role !== 'admin' && activeTab === 'admin') {
+      setActiveTab('dashboard');
+    }
+  }, [userProfile?.status, userProfile?.role, isScraping, activeTab]);
+
+  // Sync theme class on <html> and persist per-user settings
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === 'dark') {
@@ -121,14 +229,28 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-    saveSettings(settings);
-  }, [settings]);
+    if (activeUid && userProfile?.status === 'active') {
+      saveSettings(activeUid, settings);
+    }
+  }, [settings, activeUid, userProfile?.status]);
 
-  // Initial IndexedDB load
+  // Load isolated IndexedDB + localStorage data for the active verified user
   useEffect(() => {
-    loadActiveLeads().then(setLeads);
-    loadHistorySessions().then(setSessions);
-  }, []);
+    if (!activeUid || userProfile?.status !== 'active') return;
+    let cancelled = false;
+    setSettings(loadSettings(activeUid));
+    setInterrupted(loadInterruptedSession(activeUid));
+    Promise.all([loadActiveLeads(activeUid), loadHistorySessions(activeUid)]).then(
+      ([loadedLeads, loadedSessions]) => {
+        if (cancelled) return;
+        setLeads(loadedLeads);
+        setSessions(loadedSessions);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUid, userProfile?.status]);
 
   // Scraping timer
   useEffect(() => {
@@ -163,7 +285,7 @@ export default function App() {
     usedKeywords: string[],
     notePrefix = ''
   ) => {
-    if (leadsToSave.length === 0) return;
+    if (leadsToSave.length === 0 || !activeUid) return;
     const emailsFound = leadsToSave.filter((l) => !!l.email1 || !!l.email2).length;
     const phonesFound = leadsToSave.filter((l) => !!l.phoneStandardFormat || !!l.phone).length;
     const scored = leadsToSave.filter((l) => l.localSeoScore != null);
@@ -190,12 +312,14 @@ export default function App() {
       leads: leadsToSave,
     };
 
-    await saveHistorySession(session);
-    const updated = await loadHistorySessions();
+    await saveHistorySession(activeUid, session);
+    const updated = await loadHistorySessions(activeUid);
     setSessions(updated);
+    void saveCloudSessionSummary(activeUid, session).catch(() => {});
   };
 
   const executeScrape = async (keywords: string[], startIndex = 0, baseLeads: ScrapedLead[] = leads) => {
+    if (!activeUid || userProfile?.status !== 'active') return;
     if (keywords.length === 0) {
       showToast('Enter at least one search query (e.g. "roofing in Austin TX").', 'error');
       return;
@@ -207,7 +331,7 @@ export default function App() {
     setIsScraping(true);
     setElapsedSeconds(0);
     setInterrupted(null);
-    saveInterruptedSession(null);
+    saveInterruptedSession(activeUid, null);
 
     const sessionId = `run-${Date.now()}`;
     let latestLeads = [...baseLeads];
@@ -243,8 +367,8 @@ export default function App() {
       onLeadsUpdate: (updatedLeads, kwIdx) => {
         latestLeads = updatedLeads;
         setLeads(updatedLeads);
-        saveActiveLeads(updatedLeads);
-        saveInterruptedSession({
+        saveActiveLeads(activeUid, updatedLeads);
+        saveInterruptedSession(activeUid, {
           id: sessionId,
           startedAt: Date.now(),
           keywords,
@@ -266,10 +390,12 @@ export default function App() {
     pauseResolverRef.current = null;
 
     if (result.completed) {
-      saveInterruptedSession(null);
+      saveInterruptedSession(activeUid, null);
       setInterrupted(null);
       if (result.finalLeads.length > 0) {
+        const addedLeads = Math.max(0, result.finalLeads.length - baseLeads.length);
         await archiveLeadsToHistory(result.finalLeads, keywords);
+        void incrementUserScrapeStats(activeUid, addedLeads).catch(() => {});
         showToast(
           `Completed scrape: ${result.finalLeads.length.toLocaleString()} unique leads ready.`,
           'success'
@@ -278,7 +404,7 @@ export default function App() {
         showToast('Scrape finished with 0 leads found. Try broader keywords.', 'info');
       }
     } else {
-      const saved = loadInterruptedSession();
+      const saved = loadInterruptedSession(activeUid);
       setInterrupted(saved);
       showToast(
         `Scrape stopped. ${latestLeads.length.toLocaleString()} leads saved locally.`,
@@ -306,7 +432,7 @@ export default function App() {
   );
 
   const handleEnrichExistingWebsites = async () => {
-    if (isScraping || unscrapedWebsiteCount === 0) return;
+    if (isScraping || unscrapedWebsiteCount === 0 || !activeUid) return;
 
     setActiveTab('scraper');
     stoppedRef.current = false;
@@ -334,7 +460,7 @@ export default function App() {
       onProgress: (upd) => setProgress(upd),
       onLeadsUpdate: (updated) => {
         setLeads(updated);
-        saveActiveLeads(updated);
+        saveActiveLeads(activeUid, updated);
       },
     });
 
@@ -383,11 +509,11 @@ export default function App() {
   };
 
   const handleClearResults = async () => {
-    if (leads.length === 0) return;
+    if (leads.length === 0 || !activeUid) return;
     const keywords = parseKeywordList(keywordInput);
     await archiveLeadsToHistory(leads, keywords);
-    await clearActiveLeads();
-    saveInterruptedSession(null);
+    await clearActiveLeads(activeUid);
+    saveInterruptedSession(activeUid, null);
     setInterrupted(null);
     setLeads([]);
     setElapsedSeconds(0);
@@ -465,6 +591,35 @@ export default function App() {
     }, 60);
   };
 
+  if (authLoading || (firebaseUser?.emailVerified && profileLoading && !userProfile)) {
+    return (
+      <div className="min-h-screen bg-[#F7F8FA] dark:bg-slate-950 flex flex-col items-center justify-center gap-3">
+        <div className="w-9 h-9 rounded-full border-2 border-slate-200 dark:border-slate-800 border-t-[#5B3DF5] animate-spin" />
+        <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          Loading workspace...
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !firebaseUser.emailVerified || !userProfile || userProfile.status !== 'active') {
+    return (
+      <AuthView
+        user={firebaseUser}
+        profile={userProfile}
+        externalError={authError}
+        onClearExternalError={() => setAuthError(null)}
+        onProfileReady={(prof) => setUserProfile(prof)}
+      />
+    );
+  }
+
+  const uid = firebaseUser.uid;
+  const isAdmin = userProfile.role === 'admin';
+  const userInitials = (userProfile.displayName || userProfile.email || 'U')
+    .slice(0, 2)
+    .toUpperCase();
+
   const navItems: Array<{
     id: ActiveTab;
     label: string;
@@ -476,6 +631,7 @@ export default function App() {
     { id: 'insights', label: 'SEO Insights', icon: TrendingUp },
     { id: 'history', label: 'History', icon: Clock, badge: sessions.length > 0 ? sessions.length : undefined },
     { id: 'settings', label: 'Settings', icon: SettingsIcon },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Panel', icon: ShieldCheck }] : []),
   ];
 
   return (
@@ -538,8 +694,8 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Bottom Theme Toggle & Workspace Avatar */}
-        <div className="flex flex-col items-center gap-3">
+        {/* Bottom Theme Toggle & User Account Menu */}
+        <div className="relative flex flex-col items-center gap-3">
           <button
             type="button"
             onClick={() =>
@@ -558,13 +714,77 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('settings')}
-            title="Workspace Settings"
-            aria-label="Workspace Settings"
-            className="w-9 h-9 rounded-full bg-[#1C8CE6] text-white text-sm font-semibold flex items-center justify-center shadow-xs hover:opacity-90 transition-opacity"
+            onClick={() => setAccountMenuOpen((o) => !o)}
+            title={userProfile.email}
+            aria-label="Account menu"
+            className="w-9 h-9 rounded-full bg-[#1C8CE6] text-white text-xs font-semibold flex items-center justify-center shadow-xs hover:opacity-90 transition-opacity overflow-hidden"
           >
-            B
+            {userProfile.photoURL ? (
+              <img
+                src={userProfile.photoURL}
+                alt={userProfile.displayName || userProfile.email}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              userInitials
+            )}
           </button>
+
+          {accountMenuOpen && (
+            <div className="absolute left-14 bottom-0 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-lg p-3.5 z-50 space-y-2.5">
+              <div className="pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {userProfile.displayName || userProfile.email.split('@')[0]}
+                  </span>
+                  {isAdmin && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#5B3DF5]/10 text-[#5B3DF5] dark:text-indigo-300 text-[10px] font-semibold shrink-0">
+                      {isSuperAdminEmail(userProfile.email) ? 'Super Admin' : 'Admin'}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {userProfile.email}
+                </div>
+              </div>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('admin');
+                    setAccountMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#5B3DF5]" />
+                  Admin Panel
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('settings');
+                  setAccountMenuOpen(false);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <SettingsIcon className="w-3.5 h-3.5 text-slate-400" />
+                Workspace Settings
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-semibold rounded-xl text-[#C24124] dark:text-orange-300 hover:bg-[#F97352]/10"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -669,7 +889,7 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => {
-                    saveInterruptedSession(null);
+                    saveInterruptedSession(uid, null);
                     setInterrupted(null);
                   }}
                   className="px-3 py-1.5 text-xs font-medium rounded-xl border border-amber-500/40 text-amber-800 dark:text-amber-200 hover:bg-amber-500/10"
@@ -686,7 +906,7 @@ export default function App() {
               sessions={sessions}
               settings={settings}
               isScraping={isScraping}
-              onNavigateTab={setActiveTab}
+              onNavigateTab={(tab) => setActiveTab(tab)}
               onOpenLeadsWithFilter={handleOpenLeadsWithFilter}
               onExportCsv={handleExportCsv}
               onEnrichWebsites={handleEnrichExistingWebsites}
@@ -965,22 +1185,22 @@ export default function App() {
               settings={settings}
               onLoadSession={(session) => {
                 setLeads(session.leads);
-                saveActiveLeads(session.leads);
+                saveActiveLeads(uid, session.leads);
                 setKeywordInput(session.keywords.join(', '));
                 setActiveTab('scraper');
                 showToast(`Loaded ${session.uniqueLeads.toLocaleString()} leads from history.`, 'success');
               }}
               onDeleteSession={async (id) => {
-                await deleteHistorySession(id);
-                const updated = await loadHistorySessions();
+                await deleteHistorySession(uid, id);
+                const updated = await loadHistorySessions(uid);
                 setSessions(updated);
                 showToast('Session deleted.', 'info');
               }}
               onUpdateNote={async (id, note) => {
                 const target = sessions.find((s) => s.id === id);
                 if (!target) return;
-                await saveHistorySession({ ...target, note });
-                const updated = await loadHistorySessions();
+                await saveHistorySession(uid, { ...target, note });
+                const updated = await loadHistorySessions(uid);
                 setSessions(updated);
               }}
             />
@@ -988,6 +1208,14 @@ export default function App() {
 
           {activeTab === 'settings' && (
             <SettingsView settings={settings} onChange={setSettings} />
+          )}
+
+          {activeTab === 'admin' && isAdmin && (
+            <AdminPanelView
+              currentUser={firebaseUser}
+              currentProfile={userProfile}
+              onToast={showToast}
+            />
           )}
         </main>
       </div>

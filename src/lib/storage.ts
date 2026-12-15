@@ -5,13 +5,14 @@ import type {
   ScraperSettings,
 } from '../types/lead';
 
-const DB_NAME = 'bolt_maps_scraper_web_db';
+const DB_PREFIX = 'bolt_maps_scraper_web_db';
 const DB_VERSION = 1;
 const STORE_LEADS = 'active_leads';
 const STORE_SESSIONS = 'history_sessions';
 
-const SETTINGS_KEY = 'bolt_scraper_settings_v3';
-const INTERRUPTED_KEY = 'bolt_scraper_interrupted_v1';
+const SETTINGS_KEY_PREFIX = 'bolt_scraper_settings_v3';
+const INTERRUPTED_KEY_PREFIX = 'bolt_scraper_interrupted_v1';
+const THEME_CACHE_KEY = 'bolt_scraper_theme_v1';
 
 export const DEFAULT_SETTINGS: ScraperSettings = {
   scrapeWebsite: false,
@@ -27,9 +28,15 @@ export const DEFAULT_SETTINGS: ScraperSettings = {
   theme: 'light',
 };
 
-function openDatabase(): Promise<IDBDatabase> {
+function sanitizeUserScope(userId: string): string {
+  const cleaned = userId.replace(/[^a-zA-Z0-9_-]/g, '');
+  return cleaned || 'default';
+}
+
+function openDatabase(userId: string): Promise<IDBDatabase> {
+  const dbName = `${DB_PREFIX}_${sanitizeUserScope(userId)}`;
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(dbName, DB_VERSION);
     req.onerror = () => reject(req.error);
     req.onsuccess = () => resolve(req.result);
     req.onupgradeneeded = () => {
@@ -44,9 +51,9 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadActiveLeads(): Promise<ScrapedLead[]> {
+export async function loadActiveLeads(userId: string): Promise<ScrapedLead[]> {
   try {
-    const db = await openDatabase();
+    const db = await openDatabase(userId);
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_LEADS, 'readonly');
       const store = tx.objectStore(STORE_LEADS);
@@ -66,9 +73,9 @@ export async function loadActiveLeads(): Promise<ScrapedLead[]> {
   }
 }
 
-export async function saveActiveLeads(leads: ScrapedLead[]): Promise<void> {
+export async function saveActiveLeads(userId: string, leads: ScrapedLead[]): Promise<void> {
   try {
-    const db = await openDatabase();
+    const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_LEADS, 'readwrite');
       const store = tx.objectStore(STORE_LEADS);
@@ -84,9 +91,9 @@ export async function saveActiveLeads(leads: ScrapedLead[]): Promise<void> {
   }
 }
 
-export async function clearActiveLeads(): Promise<void> {
+export async function clearActiveLeads(userId: string): Promise<void> {
   try {
-    const db = await openDatabase();
+    const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_LEADS, 'readwrite');
       tx.objectStore(STORE_LEADS).clear();
@@ -98,9 +105,9 @@ export async function clearActiveLeads(): Promise<void> {
   }
 }
 
-export async function loadHistorySessions(): Promise<ScrapeHistorySession[]> {
+export async function loadHistorySessions(userId: string): Promise<ScrapeHistorySession[]> {
   try {
-    const db = await openDatabase();
+    const db = await openDatabase(userId);
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_SESSIONS, 'readonly');
       const req = tx.objectStore(STORE_SESSIONS).getAll();
@@ -116,9 +123,12 @@ export async function loadHistorySessions(): Promise<ScrapeHistorySession[]> {
   }
 }
 
-export async function saveHistorySession(session: ScrapeHistorySession): Promise<void> {
+export async function saveHistorySession(
+  userId: string,
+  session: ScrapeHistorySession
+): Promise<void> {
   try {
-    const db = await openDatabase();
+    const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_SESSIONS, 'readwrite');
       tx.objectStore(STORE_SESSIONS).put(session);
@@ -130,9 +140,9 @@ export async function saveHistorySession(session: ScrapeHistorySession): Promise
   }
 }
 
-export async function deleteHistorySession(id: string): Promise<void> {
+export async function deleteHistorySession(userId: string, id: string): Promise<void> {
   try {
-    const db = await openDatabase();
+    const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_SESSIONS, 'readwrite');
       tx.objectStore(STORE_SESSIONS).delete(id);
@@ -144,39 +154,49 @@ export async function deleteHistorySession(id: string): Promise<void> {
   }
 }
 
-export function loadSettings(): ScraperSettings {
+export function loadSettings(userId: string): ScraperSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    const scopedKey = `${SETTINGS_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
+    const raw = localStorage.getItem(scopedKey);
+    const cachedTheme = localStorage.getItem(THEME_CACHE_KEY);
+    const baseTheme = cachedTheme === 'dark' ? 'dark' : 'light';
+    if (!raw) return { ...DEFAULT_SETTINGS, theme: baseTheme };
     return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
 }
 
-export function saveSettings(settings: ScraperSettings): void {
+export function saveSettings(userId: string, settings: ScraperSettings): void {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    const scopedKey = `${SETTINGS_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
+    localStorage.setItem(scopedKey, JSON.stringify(settings));
+    localStorage.setItem(THEME_CACHE_KEY, settings.theme);
   } catch {
     // ignore
   }
 }
 
-export function loadInterruptedSession(): InterruptedSessionState | null {
+export function loadInterruptedSession(userId: string): InterruptedSessionState | null {
   try {
-    const raw = localStorage.getItem(INTERRUPTED_KEY);
+    const scopedKey = `${INTERRUPTED_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
+    const raw = localStorage.getItem(scopedKey);
     return raw ? (JSON.parse(raw) as InterruptedSessionState) : null;
   } catch {
     return null;
   }
 }
 
-export function saveInterruptedSession(state: InterruptedSessionState | null): void {
+export function saveInterruptedSession(
+  userId: string,
+  state: InterruptedSessionState | null
+): void {
   try {
+    const scopedKey = `${INTERRUPTED_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
     if (!state) {
-      localStorage.removeItem(INTERRUPTED_KEY);
+      localStorage.removeItem(scopedKey);
     } else {
-      localStorage.setItem(INTERRUPTED_KEY, JSON.stringify(state));
+      localStorage.setItem(scopedKey, JSON.stringify(state));
     }
   } catch {
     // ignore
