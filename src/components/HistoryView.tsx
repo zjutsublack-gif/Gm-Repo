@@ -193,7 +193,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     downloadCsv(
                       session.leads,
                       settings,
-                      `bolt-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.csv`
+                      `zeusscrape-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.csv`
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -206,7 +206,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     downloadExcel(
                       session.leads,
                       settings,
-                      `bolt-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.xlsx`
+                      `zeusscrape-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.xlsx`
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"

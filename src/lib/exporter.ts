@@ -47,7 +47,7 @@ export function buildCsvString(leads: ScrapedLead[], settings: ScraperSettings):
 export function downloadCsv(
   leads: ScrapedLead[],
   settings: ScraperSettings,
-  filename = `bolt-maps-leads-${new Date().toISOString().slice(0, 10)}.csv`
+  filename = `zeusscrape-leads-${new Date().toISOString().slice(0, 10)}.csv`
 ): number {
   const filtered = filterLeadsForExport(leads, settings);
   if (filtered.length === 0) return 0;
@@ -67,7 +67,7 @@ export function downloadCsv(
 export function downloadExcel(
   leads: ScrapedLead[],
   settings: ScraperSettings,
-  filename = `bolt-maps-leads-${new Date().toISOString().slice(0, 10)}.xlsx`
+  filename = `zeusscrape-leads-${new Date().toISOString().slice(0, 10)}.xlsx`
 ): number {
   const filtered = filterLeadsForExport(leads, settings);
   if (filtered.length === 0) return 0;

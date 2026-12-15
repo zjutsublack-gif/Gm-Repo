@@ -174,7 +174,7 @@ export const SeoInsightsView: React.FC<SeoInsightsViewProps> = ({
               downloadCsv(
                 analytics.opportunities,
                 { ...settings, exportOnlyNoWebsite: false, exportOnlyNotClaimed: false },
-                `bolt-seo-opportunities-${new Date().toISOString().slice(0, 10)}.csv`
+                `zeusscrape-seo-opportunities-${new Date().toISOString().slice(0, 10)}.csv`
               )
             }
             disabled={analytics.opportunities.length === 0}

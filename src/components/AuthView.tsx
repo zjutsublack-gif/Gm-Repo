@@ -224,7 +224,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div className="w-11 h-11 rounded-2xl bg-[#5B3DF5]/10 text-[#5B3DF5] flex items-center justify-center">
               <Mail className="w-5 h-5" />
             </div>
-            <img src="/logo.png" alt="Bolt Maps Scraper" className="w-8 h-8 rounded-lg object-cover" />
+            <img src="/favicon.svg" alt="ZeusScrape" className="w-8 h-8 rounded-lg object-cover" />
           </div>
 
           <div className="space-y-1.5">
@@ -294,7 +294,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div className="w-11 h-11 rounded-2xl bg-[#F97352]/10 text-[#F97352] flex items-center justify-center">
               <ShieldAlert className="w-5 h-5" />
             </div>
-            <img src="/logo.png" alt="Bolt Maps Scraper" className="w-8 h-8 rounded-lg object-cover" />
+            <img src="/favicon.svg" alt="ZeusScrape" className="w-8 h-8 rounded-lg object-cover" />
           </div>
 
           <div className="space-y-1.5">
@@ -331,7 +331,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div className="w-11 h-11 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center">
               <Clock className="w-5 h-5" />
             </div>
-            <img src="/logo.png" alt="Bolt Maps Scraper" className="w-8 h-8 rounded-lg object-cover" />
+            <img src="/favicon.svg" alt="ZeusScrape" className="w-8 h-8 rounded-lg object-cover" />
           </div>
 
           <div className="space-y-1.5">
@@ -387,12 +387,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
         <div className="hidden lg:flex lg:col-span-6 rounded-2xl p-8 text-white flex-col justify-between relative overflow-hidden border border-white/10 bg-[radial-gradient(110%_110%_at_90%_15%,rgba(91,61,245,0.55)_0%,rgba(28,24,56,0.92)_45%,#111116_100%)]">
           <div className="flex items-center gap-3">
             <img
-              src="/logo.png"
-              alt="Bolt Maps Scraper"
+              src="/favicon.svg"
+              alt="ZeusScrape"
               className="w-9 h-9 rounded-xl object-cover border border-white/15"
             />
             <div>
-              <div className="text-sm font-bold tracking-tight">Bolt Maps Scraper</div>
+              <div className="text-sm font-bold tracking-tight">ZeusScrape</div>
               <div className="text-[11px] text-white/60">Lead Intelligence & Enrichment</div>
             </div>
           </div>
@@ -442,8 +442,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         <div className="lg:col-span-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-7 sm:p-9 shadow-xs flex flex-col justify-center">
           {/* Mobile Brand Header */}
           <div className="flex lg:hidden items-center gap-2.5 mb-6">
-            <img src="/logo.png" alt="Bolt Maps Scraper" className="w-8 h-8 rounded-lg object-cover" />
-            <span className="text-sm font-bold tracking-tight">Bolt Maps Scraper</span>
+            <img src="/favicon.svg" alt="ZeusScrape" className="w-8 h-8 rounded-lg object-cover" />
+            <span className="text-sm font-bold tracking-tight">ZeusScrape</span>
           </div>
 
           {/* Header & Mode Switch */}

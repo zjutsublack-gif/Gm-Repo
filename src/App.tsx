@@ -644,13 +644,13 @@ export default function App() {
             type="button"
             onClick={() => setActiveTab('dashboard')}
             className="w-10 h-10 rounded-xl flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            title="Bolt Maps Scraper"
-            aria-label="Bolt Maps Scraper Home"
+            title="ZeusScrape"
+            aria-label="ZeusScrape Home"
           >
             <img
-              src="/logo.png"
-              alt="Bolt Maps Scraper"
-              className="w-7 h-7 rounded-md object-cover"
+              src="/favicon.svg"
+              alt="ZeusScrape"
+              className="w-8 h-8 rounded-lg object-cover"
             />
           </button>
 
