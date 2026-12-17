@@ -27,7 +27,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["google.com", "password"]
+          "enum": ["google.com", "github.com", "password"]
         },
         "status": {
           "type": "string",

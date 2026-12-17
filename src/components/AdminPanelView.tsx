@@ -303,7 +303,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">
-                        {u.provider === 'google.com' ? 'Google' : 'Email / Pass'}
+                        {u.provider === 'google.com'
+                          ? 'Google'
+                          : u.provider === 'github.com'
+                          ? 'GitHub'
+                          : 'Email / Pass'}
                       </td>
 
                       <td className="py-3.5 px-4">

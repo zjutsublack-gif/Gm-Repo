@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  GithubAuthProvider,
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -44,7 +45,7 @@ export interface UserProfile {
   email: string;
   displayName: string;
   photoURL: string;
-  provider: 'google.com' | 'password';
+  provider: 'google.com' | 'github.com' | 'password';
   status: UserAccessStatus;
   role: UserRole;
   totalScrapes: number;
@@ -102,6 +103,9 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+const githubProvider = new GithubAuthProvider();
+githubProvider.addScope('user:email');
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -146,13 +150,23 @@ export function isSuperAdminEmail(email: string | null | undefined): boolean {
   return (email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
 }
 
-function resolveProvider(user: User): 'google.com' | 'password' {
-  const hasGoogle = user.providerData.some((p) => p.providerId === 'google.com');
-  return hasGoogle ? 'google.com' : 'password';
+function resolveProvider(user: User): 'google.com' | 'github.com' | 'password' {
+  if (user.providerData.some((p) => p.providerId === 'google.com')) {
+    return 'google.com';
+  }
+  if (user.providerData.some((p) => p.providerId === 'github.com')) {
+    return 'github.com';
+  }
+  return 'password';
 }
 
 export async function signInWithGoogle(): Promise<User> {
   const cred = await signInWithPopup(auth, googleProvider);
+  return cred.user;
+}
+
+export async function signInWithGithub(): Promise<User> {
+  const cred = await signInWithPopup(auth, githubProvider);
   return cred.user;
 }
 
