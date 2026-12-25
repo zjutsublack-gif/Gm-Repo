@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Trash2, Download, Upload, Search, FileSpreadsheet } from 'lucide-react';
+import { Trash2, Loader2, Download, Upload, Search, FileSpreadsheet } from 'lucide-react';
 import type { ScrapeHistorySession, ScraperSettings } from '../types/lead';
 import { downloadCsv, downloadExcel } from '../lib/exporter';
 
@@ -7,7 +7,7 @@ interface HistoryViewProps {
   sessions: ScrapeHistorySession[];
   settings: ScraperSettings;
   onLoadSession: (session: ScrapeHistorySession) => void;
-  onDeleteSession: (id: string) => void;
+  onDeleteSession: (id: string) => Promise<void> | void;
   onUpdateNote: (id: string, note: string) => void;
 }
 
@@ -23,6 +23,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [dateTo, setDateTo] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDelete = async (id: string) => {
+    if (deletingId) return;
+    setDeletingId(id);
+    try {
+      await onDeleteSession(id);
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = searchNote.trim().toLowerCase();
@@ -215,11 +226,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   Excel
                 </button>
                 <button
-                  onClick={() => onDeleteSession(session.id)}
-                  className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-400 hover:text-[#F97352] hover:border-[#F97352]/40"
-                  aria-label="Delete session"
+                  onClick={() => void handleDelete(session.id)}
+                  disabled={deletingId === session.id}
+                  className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-400 hover:text-[#F97352] hover:border-[#F97352]/40 disabled:opacity-60 disabled:cursor-wait"
+                  aria-label={deletingId === session.id ? 'Deleting session…' : 'Delete session'}
+                  aria-busy={deletingId === session.id}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  {deletingId === session.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F97352]" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
                 </button>
               </div>
             </div>
