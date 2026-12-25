@@ -12,6 +12,7 @@ const STORE_LEADS = 'active_leads';
 const STORE_SESSIONS = 'history_sessions';
 const SETTINGS_KEY_PREFIX = 'bolt_scraper_settings_v3';
 const INTERRUPTED_KEY_PREFIX = 'bolt_scraper_interrupted_v1';
+const DELETED_SESSIONS_KEY_PREFIX = 'bolt_scraper_deleted_sessions_v1';
 const THEME_CACHE_KEY = 'bolt_scraper_theme_v1';
 
 export const DEFAULT_SETTINGS: ScraperSettings = {
@@ -101,6 +102,52 @@ async function saveLocalSession(userId: string, session: ScrapeHistorySession): 
   } catch { /* local cache only */ }
 }
 
+// IDs the user deleted. Kept in localStorage so a deleted session can never be
+// resurrected by the IndexedDB -> backend re-upload in loadHistorySessions().
+function loadDeletedSessionIds(userId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`${DELETED_SESSIONS_KEY_PREFIX}_${sanitizeUserScope(userId)}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
+  } catch { return new Set(); }
+}
+
+function saveDeletedSessionIds(userId: string, ids: Set<string>): void {
+  try {
+    localStorage.setItem(`${DELETED_SESSIONS_KEY_PREFIX}_${sanitizeUserScope(userId)}`, JSON.stringify([...ids]));
+  } catch { /* tombstones are best-effort cache hygiene */ }
+}
+
+function rememberDeletedSession(userId: string, id: string): void {
+  const ids = loadDeletedSessionIds(userId);
+  ids.add(id);
+  saveDeletedSessionIds(userId, ids);
+}
+
+function forgetDeletedSession(userId: string, id: string): void {
+  const ids = loadDeletedSessionIds(userId);
+  if (!ids.delete(id)) return;
+  saveDeletedSessionIds(userId, ids);
+}
+
+// Two sessions with the same keywords, lead count and created within a short
+// window are the same scrape saved twice (backend auto-archive + Clear button).
+export function findDuplicateHistorySession(
+  sessions: ScrapeHistorySession[],
+  candidate: Pick<ScrapeHistorySession, 'keywords' | 'uniqueLeads' | 'createdAt'>,
+): ScrapeHistorySession | undefined {
+  const normalizedKeywords = (keywords: string[]) =>
+    [...new Set(keywords.map((keyword) => keyword.trim().toLowerCase()).filter(Boolean))].sort().join('|');
+  const candidateKey = normalizedKeywords(candidate.keywords);
+  if (!candidateKey) return undefined;
+  return sessions.find((session) =>
+    session.id !== (candidate as { id?: string }).id
+    && session.uniqueLeads === candidate.uniqueLeads
+    && Math.abs(session.createdAt - candidate.createdAt) <= 10 * 60 * 1000
+    && normalizedKeywords(session.keywords || []) === candidateKey,
+  );
+}
+
 export async function loadActiveLeads(userId: string): Promise<ScrapedLead[]> {
   try {
     const response = await apiRequest<{ leads: ScrapedLead[] }>('/api/data/leads');
@@ -138,16 +185,23 @@ export async function clearActiveLeads(userId: string): Promise<void> {
 export async function loadHistorySessions(userId: string): Promise<ScrapeHistorySession[]> {
   try {
     const response = await apiRequest<{ sessions: ScrapeHistorySession[] }>('/api/data/sessions');
-    const remote = Array.isArray(response.sessions) ? response.sessions : [];
+    const deletedIds = loadDeletedSessionIds(userId);
+    const remote = (Array.isArray(response.sessions) ? response.sessions : [])
+      .filter((session) => !deletedIds.has(session.id));
     const legacy = await loadLocalSessions(userId);
     const byId = new Map(remote.map((session) => [session.id, session]));
+    // One-time legacy migration only: upload a local session the server has
+    // never seen, unless it was deleted or duplicates a server session from
+    // the same scrape (backend auto-archive + Clear button used to save twice).
     for (const session of legacy) {
-      if (!byId.has(session.id)) {
-        byId.set(session.id, session);
+      if (deletedIds.has(session.id) || byId.has(session.id)) continue;
+      if (findDuplicateHistorySession([...byId.values()], session)) continue;
+      byId.set(session.id, session);
+      try {
         await apiRequest(`/api/data/sessions/${encodeURIComponent(session.id)}`, {
           method: 'PUT', body: JSON.stringify({ session }),
         });
-      }
+      } catch { /* keep the local copy; it will retry on the next load */ }
     }
     const all = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
     for (const session of remote) await saveLocalSession(userId, session);
@@ -158,6 +212,7 @@ export async function loadHistorySessions(userId: string): Promise<ScrapeHistory
 }
 
 export async function saveHistorySession(userId: string, session: ScrapeHistorySession): Promise<void> {
+  forgetDeletedSession(userId, session.id);
   await saveLocalSession(userId, session);
   try {
     await apiRequest(`/api/data/sessions/${encodeURIComponent(session.id)}`, {
@@ -167,7 +222,9 @@ export async function saveHistorySession(userId: string, session: ScrapeHistoryS
 }
 
 export async function deleteHistorySession(userId: string, id: string): Promise<void> {
-  try { await apiRequest(`/api/data/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch { /* best effort */ }
+  // Tombstone first, locally and in IndexedDB, so no in-flight reload can
+  // resurrect this session while the backend delete is still running.
+  rememberDeletedSession(userId, id);
   try {
     const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
@@ -177,6 +234,13 @@ export async function deleteHistorySession(userId: string, id: string): Promise<
       tx.onerror = () => reject(tx.error);
     });
   } catch { /* local cache cleanup */ }
+  try {
+    await apiRequest(`/api/data/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (error) {
+    // Backend delete failed: drop the tombstone so the session can sync again.
+    forgetDeletedSession(userId, id);
+    throw error;
+  }
 }
 
 export function loadSettings(userId: string): ScraperSettings {
