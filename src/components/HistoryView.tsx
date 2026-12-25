@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Trash2, Loader2, Download, Upload, Search, FileSpreadsheet } from 'lucide-react';
+import { Trash2, Loader2, Upload, Search } from 'lucide-react';
 import type { ScrapeHistorySession, ScraperSettings } from '../types/lead';
-import { downloadCsv, downloadExcel } from '../lib/exporter';
+import { downloadCsv, downloadExcel, sendLeadsToPulseFlow } from '../lib/exporter';
+import { ExportMenu } from './ExportMenu';
 
 interface HistoryViewProps {
   sessions: ScrapeHistorySession[];
@@ -24,6 +25,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [sendingSessionId, setSendingSessionId] = useState<string | null>(null);
+
+  const handleSendSession = async (session: ScrapeHistorySession) => {
+    if (sendingSessionId) return;
+    setSendingSessionId(session.id);
+    try {
+      const result = await sendLeadsToPulseFlow(
+        session.leads,
+        settings,
+        `ZeusScrape ${new Date(session.createdAt).toISOString().slice(0, 10)}`,
+      );
+      window.alert(
+        `Sent ${result.imported.toLocaleString()} leads to Pulse Flow as "${result.listName}"` +
+          (result.excludedDuplicates > 0 ? ` (${result.excludedDuplicates.toLocaleString()} duplicates skipped).` : '.'),
+      );
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Could not send leads to Pulse Flow.');
+    } finally {
+      setSendingSessionId(null);
+    }
+  };
 
   const handleDelete = async (id: string) => {
     if (deletingId) return;
@@ -199,32 +221,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   <Upload className="w-3.5 h-3.5" />
                   Load
                 </button>
-                <button
-                  onClick={() =>
+                <ExportMenu
+                  compact
+                  label="Export"
+                  sending={sendingSessionId === session.id}
+                  onExportCsv={() =>
                     downloadCsv(
                       session.leads,
                       settings,
                       `zeusscrape-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.csv`
                     )
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  CSV
-                </button>
-                <button
-                  onClick={() => {
+                  onExportExcel={() => {
                     void downloadExcel(
                       session.leads,
                       settings,
                       `zeusscrape-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.xlsx`
                     ).catch(() => window.alert('Unable to create the Excel workbook. Try CSV export instead.'));
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  Excel
-                </button>
+                  onSendToPulseFlow={() => void handleSendSession(session)}
+                />
                 <button
                   onClick={() => void handleDelete(session.id)}
                   disabled={deletingId === session.id}
