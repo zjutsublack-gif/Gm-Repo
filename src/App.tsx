@@ -64,7 +64,8 @@ import {
   runScrapeJob,
   type ScrapeProgressUpdate,
 } from './lib/scraperClient';
-import { copyTsvForSheets, downloadCsv, downloadExcel } from './lib/exporter';
+import { copyTsvForSheets, downloadCsv, downloadExcel, sendLeadsToPulseFlow } from './lib/exporter';
+import { ExportMenu } from './components/ExportMenu';
 import { AuthView } from './components/AuthView';
 import { AdminPanelView } from './components/AdminPanelView';
 import { DashboardView } from './components/DashboardView';
@@ -655,6 +656,27 @@ export default function App() {
     }
   };
 
+  const [sendingToPulseFlow, setSendingToPulseFlow] = useState(false);
+  const handleSendToPulseFlow = async () => {
+    if (leads.length === 0) {
+      showToast('No leads to send yet.', 'error');
+      return;
+    }
+    setSendingToPulseFlow(true);
+    try {
+      const result = await sendLeadsToPulseFlow(leads, settings);
+      showToast(
+        `Sent ${result.imported.toLocaleString()} leads to Pulse Flow as "${result.listName}"` +
+          (result.excludedDuplicates > 0 ? ` (${result.excludedDuplicates.toLocaleString()} duplicates skipped).` : '.'),
+        'success'
+      );
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not send leads to Pulse Flow.', 'error');
+    } finally {
+      setSendingToPulseFlow(false);
+    }
+  };
+
   const progressPct = useMemo(() => {
     if (!isScraping || progress.totalKeywords === 0) return leads.length > 0 ? 100 : 0;
     const kwRatio = progress.keywordIndex / progress.totalKeywords;
@@ -914,14 +936,13 @@ export default function App() {
 
           {/* Right Header Actions */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export CSV
-            </button>
+            <ExportMenu
+              label="Export"
+              onExportCsv={handleExportCsv}
+              onExportExcel={() => void handleExportExcel()}
+              onSendToPulseFlow={() => void handleSendToPulseFlow()}
+              sending={sendingToPulseFlow}
+            />
 
             <button
               type="button"
@@ -998,6 +1019,9 @@ export default function App() {
               onNavigateTab={(tab) => setActiveTab(tab)}
               onOpenLeadsWithFilter={handleOpenLeadsWithFilter}
               onExportCsv={handleExportCsv}
+              onExportExcel={() => void handleExportExcel()}
+              onSendToPulseFlow={() => void handleSendToPulseFlow()}
+              sendingToPulseFlow={sendingToPulseFlow}
               onEnrichWebsites={handleEnrichExistingWebsites}
             />
           )}
@@ -1148,15 +1172,14 @@ export default function App() {
                       </button>
                     )}
 
-                    <button
-                      type="button"
+                    <ExportMenu
+                      label="Export"
                       disabled={leads.length === 0}
-                      onClick={handleExportExcel}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      Excel (.xlsx)
-                    </button>
+                      onExportCsv={handleExportCsv}
+                      onExportExcel={() => void handleExportExcel()}
+                      onSendToPulseFlow={() => void handleSendToPulseFlow()}
+                      sending={sendingToPulseFlow}
+                    />
 
                     <button
                       type="button"
