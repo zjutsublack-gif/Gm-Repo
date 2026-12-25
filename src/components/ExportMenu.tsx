@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Download, FileSpreadsheet, Loader2, Send } from 'lucide-react';
 
 export interface ExportMenuProps {
@@ -18,10 +19,24 @@ export interface ExportMenuProps {
   compact?: boolean;
 }
 
+interface MenuPosition {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+}
+
+const MENU_WIDTH = 224; // w-56
+const MENU_ESTIMATED_HEIGHT = 150;
+
 /**
  * Export dropdown: Export CSV / Export Excel / Send to Pulse Flow.
- * Closes on outside click or Escape. The "Send" item shows a spinner while
- * the import is running.
+ *
+ * Rendered in a portal positioned from the button's bounding rect, so it is
+ * never clipped by `overflow-hidden` ancestors (e.g. the History list card).
+ * Opens upward when there isn't enough room below. Closes on outside click,
+ * Escape, scroll, or resize. The "Send" item shows a spinner while the
+ * import is running.
  */
 export function ExportMenu({
   onExportCsv,
@@ -33,21 +48,49 @@ export function ExportMenu({
   compact = false,
 }: ExportMenuProps) {
   const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<MenuPosition | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const placeMenu = () => {
+    const button = buttonRef.current;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const opensUp = spaceBelow < MENU_ESTIMATED_HEIGHT + 16;
+    const left = Math.max(8, Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
+    setPosition(
+      opensUp
+        ? { bottom: window.innerHeight - rect.top + 6, left, width: MENU_WIDTH }
+        : { top: rect.bottom + 6, left, width: MENU_WIDTH },
+    );
+  };
+
+  useLayoutEffect(() => {
+    if (open) placeMenu();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (buttonRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
     };
+    const onViewportChange = () => setOpen(false);
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
     };
   }, [open]);
 
@@ -64,8 +107,9 @@ export function ExportMenu({
     'flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50';
 
   return (
-    <div ref={rootRef} className="relative inline-block">
+    <>
       <button
+        ref={buttonRef}
         type="button"
         disabled={disabled}
         aria-haspopup="menu"
@@ -78,10 +122,18 @@ export function ExportMenu({
         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
 
-      {open && (
+      {open && position && createPortal(
         <div
+          ref={menuRef}
           role="menu"
-          className="absolute right-0 z-50 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1 shadow-xl"
+          style={{
+            position: 'fixed',
+            top: position.top,
+            bottom: position.bottom,
+            left: position.left,
+            width: position.width,
+          }}
+          className="z-[100] overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1 shadow-xl"
         >
           <button
             type="button"
@@ -119,8 +171,9 @@ export function ExportMenu({
             Send to Pulse Flow
             <span className="ml-auto text-[10px] font-normal text-slate-400">Sender</span>
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
-    </div>
+    </>
   );
 }
