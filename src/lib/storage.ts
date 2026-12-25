@@ -152,20 +152,20 @@ export async function loadActiveLeads(userId: string): Promise<ScrapedLead[]> {
   try {
     const response = await apiRequest<{ leads: ScrapedLead[] }>('/api/data/leads');
     const remote = Array.isArray(response.leads) ? response.leads : [];
-    const legacy = await loadLocalLeads(userId);
-    const merged = new Map<string, ScrapedLead>();
-    const keyFor = (lead: ScrapedLead) => lead.placeId ? `pid:${lead.placeId}` : lead.cid ? `cid:${lead.cid}` : `geo:${lead.name}|${lead.fullAddress}|${lead.phone}|${lead.latitude}|${lead.longitude}`;
-    for (const lead of remote) merged.set(keyFor(lead), lead);
-    for (const lead of legacy) {
-      const key = keyFor(lead);
-      if (!merged.has(key)) merged.set(key, lead);
+    // PostgreSQL is canonical. The IndexedDB copy is only a cache of what the
+    // server last returned; merging it back in resurrected leads the user had
+    // cleared (e.g. plumber leads reappearing under a new lawyer scrape).
+    // Only adopt legacy local leads when the server workspace is still empty.
+    if (remote.length === 0) {
+      const legacy = await loadLocalLeads(userId);
+      if (legacy.length > 0) {
+        await apiRequest('/api/data/leads', { method: 'PUT', body: JSON.stringify({ leads: legacy }) });
+        return legacy;
+      }
+      return [];
     }
-    const all = [...merged.values()];
-    if (all.length !== remote.length) {
-      await apiRequest('/api/data/leads', { method: 'PUT', body: JSON.stringify({ leads: all }) });
-    }
-    await saveLocalLeads(userId, all);
-    return all;
+    await saveLocalLeads(userId, remote);
+    return remote;
   } catch {
     return loadLocalLeads(userId);
   }
