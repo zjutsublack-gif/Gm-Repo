@@ -48,7 +48,6 @@ import {
 import {
   auth,
   ensureUserProfile,
-  incrementUserScrapeStats,
   isSuperAdminEmail,
   saveCloudSessionSummary,
   signOutUser,
@@ -56,7 +55,11 @@ import {
   type UserProfile,
 } from './lib/firebase';
 import {
+  controlScrapeJob,
   enrichLeadsWebsites,
+  getActiveScrapeJob,
+  getScrapeJob,
+  monitorExistingJob,
   parseKeywordList,
   parseUploadedKeywordText,
   runScrapeJob,
@@ -134,6 +137,8 @@ export default function App() {
   const stoppedRef = useRef(false);
   const pausedRef = useRef(false);
   const pauseResolverRef = useRef<(() => void) | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
+  const resumedJobIdsRef = useRef<Set<string>>(new Set());
 
   const activeUid = firebaseUser?.uid || null;
 
@@ -159,6 +164,7 @@ export default function App() {
       setInterrupted(null);
       setKeywordInput('');
       setSelectedLead(null);
+      activeJobIdRef.current = null;
       setAccountMenuOpen(false);
       setActiveTab('dashboard');
 
@@ -247,6 +253,91 @@ export default function App() {
         setSessions(loadedSessions);
       }
     );
+    void getActiveScrapeJob().then((job) => {
+      if (cancelled) return;
+      if (!job) {
+        const checkpoint = loadInterruptedSession(activeUid);
+        if (checkpoint && /^[0-9a-f-]{36}$/i.test(checkpoint.id)) {
+          void getScrapeJob(checkpoint.id).then((finishedJob) => {
+            if (cancelled) return;
+            if (finishedJob.status === 'completed') {
+              saveInterruptedSession(activeUid, null);
+              setInterrupted(null);
+            } else if (finishedJob.status === 'stopped' || finishedJob.status === 'failed') {
+              const settingsSnapshot = finishedJob.settings || {};
+              const nextCheckpoint = {
+                ...checkpoint,
+                keywords: finishedJob.keywords || checkpoint.keywords,
+                currentIndex: finishedJob.progress?.keywordIndex ?? checkpoint.currentIndex,
+                settingsSnapshot: {
+                  scrapeWebsite: settingsSnapshot.scrapeWebsite ?? checkpoint.settingsSnapshot.scrapeWebsite,
+                  ultraMode: settingsSnapshot.ultraMode ?? checkpoint.settingsSnapshot.ultraMode,
+                  scrapeMode: settingsSnapshot.scrapeMode ?? checkpoint.settingsSnapshot.scrapeMode,
+                },
+              };
+              saveInterruptedSession(activeUid, nextCheckpoint);
+              setInterrupted(nextCheckpoint);
+            }
+          }).catch(() => {});
+        }
+        return;
+      }
+      if (resumedJobIdsRef.current.has(job.id)) return;
+      resumedJobIdsRef.current.add(job.id);
+      activeJobIdRef.current = job.id;
+      stoppedRef.current = false;
+      setIsScraping(true);
+      setIsPaused(job.status === 'paused');
+      pausedRef.current = job.status === 'paused';
+      if (job.progress) setProgress(job.progress);
+      let lastProgress = job.progress;
+      void monitorExistingJob(job.id, {
+        onProgress: (progressUpdate) => { lastProgress = progressUpdate; setProgress(progressUpdate); },
+        onLeadsUpdate: (updatedLeads, keywordIndex) => {
+          if (cancelled) return;
+          setLeads(updatedLeads);
+          void saveActiveLeads(activeUid, updatedLeads);
+          const settingsSnapshot = job.settings || {};
+          const checkpoint = {
+            id: job.id,
+            startedAt: job.created_at ? new Date(job.created_at).getTime() : Date.now(),
+            keywords: job.keywords || [],
+            currentIndex: keywordIndex,
+            totalLeads: updatedLeads.length,
+            settingsSnapshot: {
+              scrapeWebsite: settingsSnapshot.scrapeWebsite === true,
+              ultraMode: settingsSnapshot.ultraMode === true,
+              scrapeMode: settingsSnapshot.scrapeMode === 'deep' ? 'deep' as const : 'fast' as const,
+            },
+          };
+          saveInterruptedSession(activeUid, checkpoint);
+          setInterrupted(checkpoint);
+        },
+      }).then(async (result) => {
+        if (cancelled) return;
+        activeJobIdRef.current = null;
+        setIsScraping(false);
+        setIsPaused(false);
+        pausedRef.current = false;
+        if (result.completed) {
+          saveInterruptedSession(activeUid, null);
+          setInterrupted(null);
+        } else {
+          const checkpoint = loadInterruptedSession(activeUid);
+          if (checkpoint) {
+            const nextCheckpoint = { ...checkpoint, currentIndex: lastProgress?.keywordIndex ?? checkpoint.currentIndex, totalLeads: result.finalLeads.length };
+            saveInterruptedSession(activeUid, nextCheckpoint);
+            setInterrupted(nextCheckpoint);
+          }
+        }
+        const [updatedLeads, updatedSessions] = await Promise.all([
+          loadActiveLeads(activeUid), loadHistorySessions(activeUid),
+        ]);
+        if (!cancelled) { setLeads(updatedLeads); setSessions(updatedSessions); }
+      }).catch(() => {
+        if (!cancelled) { activeJobIdRef.current = null; setIsScraping(false); setIsPaused(false); }
+      });
+    }).catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -347,7 +438,9 @@ export default function App() {
       phase: 'maps',
     });
 
-    const result = await runScrapeJob({
+    let result: { completed: boolean; finalLeads: ScrapedLead[] };
+    try {
+      result = await runScrapeJob({
       keywords,
       startIndex,
       existingLeads: baseLeads,
@@ -369,7 +462,7 @@ export default function App() {
         setLeads(updatedLeads);
         saveActiveLeads(activeUid, updatedLeads);
         saveInterruptedSession(activeUid, {
-          id: sessionId,
+          id: activeJobIdRef.current || sessionId,
           startedAt: Date.now(),
           keywords,
           currentIndex: kwIdx,
@@ -381,8 +474,24 @@ export default function App() {
           },
         });
       },
-    });
+      onJobCreated: (jobId) => {
+        activeJobIdRef.current = jobId;
+        saveInterruptedSession(activeUid, {
+          id: jobId, startedAt: Date.now(), keywords, currentIndex: startIndex, totalLeads: latestLeads.length,
+          settingsSnapshot: { scrapeWebsite: settings.scrapeWebsite, ultraMode: settings.ultraMode, scrapeMode: settings.scrapeMode },
+        });
+      },
+      });
+    } catch (error) {
+      activeJobIdRef.current = null;
+      setIsScraping(false);
+      setIsPaused(false);
+      pausedRef.current = false;
+      showToast(error instanceof Error ? `Scrape failed: ${error.message}` : 'Scrape failed to start.', 'error');
+      return;
+    }
 
+    activeJobIdRef.current = null;
     setIsScraping(false);
     setIsPaused(false);
     pausedRef.current = false;
@@ -393,9 +502,8 @@ export default function App() {
       saveInterruptedSession(activeUid, null);
       setInterrupted(null);
       if (result.finalLeads.length > 0) {
-        const addedLeads = Math.max(0, result.finalLeads.length - baseLeads.length);
-        await archiveLeadsToHistory(result.finalLeads, keywords);
-        void incrementUserScrapeStats(activeUid, addedLeads).catch(() => {});
+        await loadHistorySessions(activeUid).then(setSessions);
+        // The Railway worker updates Firestore usage statistics exactly once per completed job.
         showToast(
           `Completed scrape: ${result.finalLeads.length.toLocaleString()} unique leads ready.`,
           'success'
@@ -407,7 +515,7 @@ export default function App() {
       const saved = loadInterruptedSession(activeUid);
       setInterrupted(saved);
       showToast(
-        `Scrape stopped. ${latestLeads.length.toLocaleString()} leads saved locally.`,
+        `Scrape stopped. ${latestLeads.length.toLocaleString()} leads saved to PostgreSQL.`,
         'info'
       );
     }
@@ -418,6 +526,7 @@ export default function App() {
       stoppedRef.current = true;
       pausedRef.current = false;
       setIsPaused(false);
+      if (activeJobIdRef.current) void controlScrapeJob(activeJobIdRef.current, 'stop').catch(() => {});
       pauseResolverRef.current?.();
       pauseResolverRef.current = null;
       return;
@@ -442,28 +551,32 @@ export default function App() {
     setElapsedSeconds(0);
 
     const copy = leads.map((l) => ({ ...l }));
-    await enrichLeadsWebsites({
-      leadsToEnrich: copy,
-      allLeads: copy,
-      keywordIndex: 0,
-      totalKeywords: 1,
-      currentKeyword: 'Existing Leads',
-      controller: {
-        isStopped: () => stoppedRef.current,
-        waitIfPaused: () => {
-          if (!pausedRef.current) return Promise.resolve();
-          return new Promise<void>((resolve) => {
-            pauseResolverRef.current = resolve;
-          });
+    try {
+      await enrichLeadsWebsites({
+        leadsToEnrich: copy,
+        allLeads: copy,
+        keywordIndex: 0,
+        totalKeywords: 1,
+        currentKeyword: 'Existing Leads',
+        controller: {
+          isStopped: () => stoppedRef.current,
+          waitIfPaused: () => {
+            if (!pausedRef.current) return Promise.resolve();
+            return new Promise<void>((resolve) => { pauseResolverRef.current = resolve; });
+          },
         },
-      },
-      onProgress: (upd) => setProgress(upd),
-      onLeadsUpdate: (updated) => {
-        setLeads(updated);
-        saveActiveLeads(activeUid, updated);
-      },
-    });
+        onProgress: (upd) => setProgress(upd),
+        onLeadsUpdate: (updated) => {
+          setLeads(updated);
+          saveActiveLeads(activeUid, updated);
+        },
+        onJobCreated: (jobId) => { activeJobIdRef.current = jobId; },
+      });
+    } catch (error) {
+      showToast(error instanceof Error ? `Website enrichment failed: ${error.message}` : 'Website enrichment failed.', 'error');
+    }
 
+    activeJobIdRef.current = null;
     setIsScraping(false);
     setIsPaused(false);
     pausedRef.current = false;
@@ -480,6 +593,7 @@ export default function App() {
   const handleTogglePause = () => {
     if (!isScraping) return;
     if (isPaused) {
+      if (activeJobIdRef.current) void controlScrapeJob(activeJobIdRef.current, 'resume').catch((error) => showToast(error.message, 'error'));
       pausedRef.current = false;
       setIsPaused(false);
       pauseResolverRef.current?.();
@@ -487,6 +601,7 @@ export default function App() {
     } else {
       pausedRef.current = true;
       setIsPaused(true);
+      if (activeJobIdRef.current) void controlScrapeJob(activeJobIdRef.current, 'pause').catch((error) => showToast(error.message, 'error'));
     }
   };
 
@@ -533,16 +648,20 @@ export default function App() {
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (leads.length === 0) {
       showToast('No leads to export yet.', 'error');
       return;
     }
-    const count = downloadExcel(leads, settings);
-    if (count === 0) {
-      showToast('All leads were excluded by your current Export Filters in Settings.', 'error');
-    } else {
-      showToast(`Downloaded Excel workbook with ${count.toLocaleString()} leads.`, 'success');
+    try {
+      const count = await downloadExcel(leads, settings);
+      if (count === 0) {
+        showToast('All leads were excluded by your current Export Filters in Settings.', 'error');
+      } else {
+        showToast(`Downloaded Excel workbook with ${count.toLocaleString()} leads.`, 'success');
+      }
+    } catch {
+      showToast('Unable to create the Excel workbook. Try CSV export instead.', 'error');
     }
   };
 

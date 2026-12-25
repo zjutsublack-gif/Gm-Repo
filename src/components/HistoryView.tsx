@@ -101,7 +101,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             No saved scraping sessions
           </h3>
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Completed scrapes and cleared sessions are automatically archived to browser IndexedDB so you can reload or re-export them anytime.
+            Completed scrapes and cleared sessions are saved to PostgreSQL so you can reopen or re-export them from another device.
           </p>
         </div>
       ) : (
@@ -202,13 +202,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   CSV
                 </button>
                 <button
-                  onClick={() =>
-                    downloadExcel(
+                  onClick={() => {
+                    void downloadExcel(
                       session.leads,
                       settings,
                       `zeusscrape-session-${new Date(session.createdAt).toISOString().slice(0, 10)}.xlsx`
-                    )
-                  }
+                    ).catch(() => window.alert('Unable to create the Excel workbook. Try CSV export instead.'));
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />

@@ -1,6 +1,0 @@
-{
-  "name": "Bolt Maps Scraper",
-  "description": "Web application for extracting business leads, contact details, social profiles, and local SEO audit metrics from Google Maps.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

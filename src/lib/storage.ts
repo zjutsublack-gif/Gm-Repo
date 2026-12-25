@@ -4,12 +4,12 @@ import type {
   ScrapeHistorySession,
   ScraperSettings,
 } from '../types/lead';
+import { apiRequest } from './apiClient';
 
 const DB_PREFIX = 'bolt_maps_scraper_web_db';
 const DB_VERSION = 1;
 const STORE_LEADS = 'active_leads';
 const STORE_SESSIONS = 'history_sessions';
-
 const SETTINGS_KEY_PREFIX = 'bolt_scraper_settings_v3';
 const INTERRUPTED_KEY_PREFIX = 'bolt_scraper_interrupted_v1';
 const THEME_CACHE_KEY = 'bolt_scraper_theme_v1';
@@ -41,92 +41,55 @@ function openDatabase(userId: string): Promise<IDBDatabase> {
     req.onsuccess = () => resolve(req.result);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_LEADS)) {
-        db.createObjectStore(STORE_LEADS, { keyPath: '_idx', autoIncrement: true });
-      }
-      if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
-        db.createObjectStore(STORE_SESSIONS, { keyPath: 'id' });
-      }
+      if (!db.objectStoreNames.contains(STORE_LEADS)) db.createObjectStore(STORE_LEADS, { keyPath: '_idx', autoIncrement: true });
+      if (!db.objectStoreNames.contains(STORE_SESSIONS)) db.createObjectStore(STORE_SESSIONS, { keyPath: 'id' });
     };
   });
 }
 
-export async function loadActiveLeads(userId: string): Promise<ScrapedLead[]> {
+async function loadLocalLeads(userId: string): Promise<ScrapedLead[]> {
   try {
     const db = await openDatabase(userId);
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_LEADS, 'readonly');
-      const store = tx.objectStore(STORE_LEADS);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        const rows = (req.result || []).map((item: ScrapedLead & { _idx?: number }) => {
-          const copy = { ...item };
-          delete copy._idx;
-          return copy;
-        });
-        resolve(rows);
-      };
+      const req = db.transaction(STORE_LEADS, 'readonly').objectStore(STORE_LEADS).getAll();
+      req.onsuccess = () => resolve((req.result || []).map((item: ScrapedLead & { _idx?: number }) => {
+        const copy = { ...item }; delete copy._idx; return copy;
+      }));
       req.onerror = () => reject(req.error);
     });
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
-export async function saveActiveLeads(userId: string, leads: ScrapedLead[]): Promise<void> {
+async function saveLocalLeads(userId: string, leads: ScrapedLead[]): Promise<void> {
   try {
     const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_LEADS, 'readwrite');
       const store = tx.objectStore(STORE_LEADS);
       store.clear();
-      for (const lead of leads) {
-        store.add(lead);
-      }
+      for (const lead of leads) store.add(lead);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-  } catch {
-    // ignore storage errors silently
-  }
+  } catch { /* PostgreSQL is canonical; local cache failure is non-fatal. */ }
 }
 
-export async function clearActiveLeads(userId: string): Promise<void> {
-  try {
-    const db = await openDatabase(userId);
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_LEADS, 'readwrite');
-      tx.objectStore(STORE_LEADS).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // ignore
-  }
-}
-
-export async function loadHistorySessions(userId: string): Promise<ScrapeHistorySession[]> {
+async function loadLocalSessions(userId: string): Promise<ScrapeHistorySession[]> {
   try {
     const db = await openDatabase(userId);
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_SESSIONS, 'readonly');
-      const req = tx.objectStore(STORE_SESSIONS).getAll();
+      const req = db.transaction(STORE_SESSIONS, 'readonly').objectStore(STORE_SESSIONS).getAll();
       req.onsuccess = () => {
-        const list: ScrapeHistorySession[] = req.result || [];
-        list.sort((a, b) => b.createdAt - a.createdAt);
-        resolve(list);
+        const sessions: ScrapeHistorySession[] = req.result || [];
+        sessions.sort((a, b) => b.createdAt - a.createdAt);
+        resolve(sessions);
       };
       req.onerror = () => reject(req.error);
     });
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
-export async function saveHistorySession(
-  userId: string,
-  session: ScrapeHistorySession
-): Promise<void> {
+async function saveLocalSession(userId: string, session: ScrapeHistorySession): Promise<void> {
   try {
     const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
@@ -135,12 +98,76 @@ export async function saveHistorySession(
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+  } catch { /* local cache only */ }
+}
+
+export async function loadActiveLeads(userId: string): Promise<ScrapedLead[]> {
+  try {
+    const response = await apiRequest<{ leads: ScrapedLead[] }>('/api/data/leads');
+    const remote = Array.isArray(response.leads) ? response.leads : [];
+    const legacy = await loadLocalLeads(userId);
+    const merged = new Map<string, ScrapedLead>();
+    const keyFor = (lead: ScrapedLead) => lead.placeId ? `pid:${lead.placeId}` : lead.cid ? `cid:${lead.cid}` : `geo:${lead.name}|${lead.fullAddress}|${lead.phone}|${lead.latitude}|${lead.longitude}`;
+    for (const lead of remote) merged.set(keyFor(lead), lead);
+    for (const lead of legacy) {
+      const key = keyFor(lead);
+      if (!merged.has(key)) merged.set(key, lead);
+    }
+    const all = [...merged.values()];
+    if (all.length !== remote.length) {
+      await apiRequest('/api/data/leads', { method: 'PUT', body: JSON.stringify({ leads: all }) });
+    }
+    await saveLocalLeads(userId, all);
+    return all;
   } catch {
-    // ignore
+    return loadLocalLeads(userId);
   }
 }
 
+export async function saveActiveLeads(userId: string, leads: ScrapedLead[]): Promise<void> {
+  await saveLocalLeads(userId, leads);
+  try { await apiRequest('/api/data/leads', { method: 'PUT', body: JSON.stringify({ leads }) }); }
+  catch { /* keep local cache; a job start will report backend/configuration errors. */ }
+}
+
+export async function clearActiveLeads(userId: string): Promise<void> {
+  try { await apiRequest('/api/data/leads', { method: 'DELETE' }); } catch { /* best effort */ }
+  await saveLocalLeads(userId, []);
+}
+
+export async function loadHistorySessions(userId: string): Promise<ScrapeHistorySession[]> {
+  try {
+    const response = await apiRequest<{ sessions: ScrapeHistorySession[] }>('/api/data/sessions');
+    const remote = Array.isArray(response.sessions) ? response.sessions : [];
+    const legacy = await loadLocalSessions(userId);
+    const byId = new Map(remote.map((session) => [session.id, session]));
+    for (const session of legacy) {
+      if (!byId.has(session.id)) {
+        byId.set(session.id, session);
+        await apiRequest(`/api/data/sessions/${encodeURIComponent(session.id)}`, {
+          method: 'PUT', body: JSON.stringify({ session }),
+        });
+      }
+    }
+    const all = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
+    for (const session of remote) await saveLocalSession(userId, session);
+    return all;
+  } catch {
+    return loadLocalSessions(userId);
+  }
+}
+
+export async function saveHistorySession(userId: string, session: ScrapeHistorySession): Promise<void> {
+  await saveLocalSession(userId, session);
+  try {
+    await apiRequest(`/api/data/sessions/${encodeURIComponent(session.id)}`, {
+      method: 'PUT', body: JSON.stringify({ session }),
+    });
+  } catch { /* local cache preserved */ }
+}
+
 export async function deleteHistorySession(userId: string, id: string): Promise<void> {
+  try { await apiRequest(`/api/data/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch { /* best effort */ }
   try {
     const db = await openDatabase(userId);
     await new Promise<void>((resolve, reject) => {
@@ -149,56 +176,33 @@ export async function deleteHistorySession(userId: string, id: string): Promise<
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-  } catch {
-    // ignore
-  }
+  } catch { /* local cache cleanup */ }
 }
 
 export function loadSettings(userId: string): ScraperSettings {
   try {
-    const scopedKey = `${SETTINGS_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
-    const raw = localStorage.getItem(scopedKey);
+    const raw = localStorage.getItem(`${SETTINGS_KEY_PREFIX}_${sanitizeUserScope(userId)}`);
     const cachedTheme = localStorage.getItem(THEME_CACHE_KEY);
     const baseTheme = cachedTheme === 'dark' ? 'dark' : 'light';
     if (!raw) return { ...DEFAULT_SETTINGS, theme: baseTheme };
     return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-  } catch {
-    return { ...DEFAULT_SETTINGS };
-  }
+  } catch { return { ...DEFAULT_SETTINGS }; }
 }
-
 export function saveSettings(userId: string, settings: ScraperSettings): void {
   try {
-    const scopedKey = `${SETTINGS_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
-    localStorage.setItem(scopedKey, JSON.stringify(settings));
+    localStorage.setItem(`${SETTINGS_KEY_PREFIX}_${sanitizeUserScope(userId)}`, JSON.stringify(settings));
     localStorage.setItem(THEME_CACHE_KEY, settings.theme);
-  } catch {
-    // ignore
-  }
+  } catch { /* browser settings are optional */ }
 }
-
 export function loadInterruptedSession(userId: string): InterruptedSessionState | null {
   try {
-    const scopedKey = `${INTERRUPTED_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
-    const raw = localStorage.getItem(scopedKey);
-    return raw ? (JSON.parse(raw) as InterruptedSessionState) : null;
-  } catch {
-    return null;
-  }
+    const raw = localStorage.getItem(`${INTERRUPTED_KEY_PREFIX}_${sanitizeUserScope(userId)}`);
+    return raw ? JSON.parse(raw) as InterruptedSessionState : null;
+  } catch { return null; }
 }
-
-export function saveInterruptedSession(
-  userId: string,
-  state: InterruptedSessionState | null
-): void {
+export function saveInterruptedSession(userId: string, state: InterruptedSessionState | null): void {
   try {
-    const scopedKey = `${INTERRUPTED_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
-    if (!state) {
-      localStorage.removeItem(scopedKey);
-    } else {
-      localStorage.setItem(scopedKey, JSON.stringify(state));
-    }
-  } catch {
-    // ignore
-  }
+    const key = `${INTERRUPTED_KEY_PREFIX}_${sanitizeUserScope(userId)}`;
+    if (state) localStorage.setItem(key, JSON.stringify(state)); else localStorage.removeItem(key);
+  } catch { /* browser checkpoint is optional; Railway job state is durable. */ }
 }

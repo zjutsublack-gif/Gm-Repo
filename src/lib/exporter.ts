@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import type { ScrapedLead, ScraperSettings } from '../types/lead';
 import { ALL_COLUMNS } from './columns';
 
@@ -64,28 +63,35 @@ export function downloadCsv(
   return filtered.length;
 }
 
-export function downloadExcel(
+export async function downloadExcel(
   leads: ScrapedLead[],
   settings: ScraperSettings,
   filename = `zeusscrape-leads-${new Date().toISOString().slice(0, 10)}.xlsx`
-): number {
+): Promise<number> {
   const filtered = filterLeadsForExport(leads, settings);
   if (filtered.length === 0) return 0;
   const cols = getSelectedColumns(settings.customExportFields);
 
-  const sheetData = filtered.map((lead) => {
-    const row: Record<string, string | number> = {};
-    for (const col of cols) {
-      const val = lead[col.key];
-      row[col.label] = val == null ? '' : typeof val === 'number' ? val : String(val);
-    }
-    return row;
-  });
-
-  const worksheet = XLSX.utils.json_to_sheet(sheetData);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Google Maps Leads');
-  XLSX.writeFile(workbook, filename);
+  const { default: ExcelJS } = await import('exceljs');
+  const workbook = new ExcelJS.Workbook();
+  const worksheet = workbook.addWorksheet('Google Maps Leads');
+  worksheet.addRow(cols.map((column) => column.label));
+  for (const lead of filtered) {
+    worksheet.addRow(cols.map((column) => {
+      const value = lead[column.key];
+      return value == null ? '' : typeof value === 'number' ? value : String(value);
+    }));
+  }
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
   return filtered.length;
 }
 
