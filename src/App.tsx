@@ -36,6 +36,7 @@ import {
   DEFAULT_SETTINGS,
   clearActiveLeads,
   deleteHistorySession,
+  findDuplicateHistorySession,
   loadActiveLeads,
   loadHistorySessions,
   loadInterruptedSession,
@@ -139,6 +140,14 @@ export default function App() {
   const pauseResolverRef = useRef<(() => void) | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
   const resumedJobIdsRef = useRef<Set<string>>(new Set());
+  // Session IDs deleted in this page session. A slow history reload that
+  // started before the delete must not bring the row back.
+  const locallyDeletedSessionIdsRef = useRef<Set<string>>(new Set());
+
+  const applyLoadedSessions = (loaded: ScrapeHistorySession[]) => {
+    const deleted = locallyDeletedSessionIdsRef.current;
+    setSessions(deleted.size ? loaded.filter((s) => !deleted.has(s.id)) : loaded);
+  };
 
   const activeUid = firebaseUser?.uid || null;
 
@@ -250,7 +259,7 @@ export default function App() {
       ([loadedLeads, loadedSessions]) => {
         if (cancelled) return;
         setLeads(loadedLeads);
-        setSessions(loadedSessions);
+        applyLoadedSessions(loadedSessions);
       }
     );
     void getActiveScrapeJob().then((job) => {
@@ -333,7 +342,7 @@ export default function App() {
         const [updatedLeads, updatedSessions] = await Promise.all([
           loadActiveLeads(activeUid), loadHistorySessions(activeUid),
         ]);
-        if (!cancelled) { setLeads(updatedLeads); setSessions(updatedSessions); }
+        if (!cancelled) { setLeads(updatedLeads); applyLoadedSessions(updatedSessions); }
       }).catch(() => {
         if (!cancelled) { activeJobIdRef.current = null; setIsScraping(false); setIsPaused(false); }
       });
@@ -403,9 +412,17 @@ export default function App() {
       leads: leadsToSave,
     };
 
+    // The backend already auto-archives every completed scrape job. Saving the
+    // same scrape again here (e.g. from Clear Results) created duplicate
+    // History rows, so skip when an identical recent session already exists.
+    if (findDuplicateHistorySession(sessions, session)) return;
+
     await saveHistorySession(activeUid, session);
-    const updated = await loadHistorySessions(activeUid);
-    setSessions(updated);
+    setSessions((prev) =>
+      findDuplicateHistorySession(prev, session)
+        ? prev
+        : [session, ...prev].sort((a, b) => b.createdAt - a.createdAt),
+    );
     void saveCloudSessionSummary(activeUid, session).catch(() => {});
   };
 
@@ -502,7 +519,7 @@ export default function App() {
       saveInterruptedSession(activeUid, null);
       setInterrupted(null);
       if (result.finalLeads.length > 0) {
-        await loadHistorySessions(activeUid).then(setSessions);
+        await loadHistorySessions(activeUid).then(applyLoadedSessions);
         // The Railway worker updates Firestore usage statistics exactly once per completed job.
         showToast(
           `Completed scrape: ${result.finalLeads.length.toLocaleString()} unique leads ready.`,
@@ -1310,17 +1327,28 @@ export default function App() {
                 showToast(`Loaded ${session.uniqueLeads.toLocaleString()} leads from history.`, 'success');
               }}
               onDeleteSession={async (id) => {
-                await deleteHistorySession(uid, id);
-                const updated = await loadHistorySessions(uid);
-                setSessions(updated);
-                showToast('Session deleted.', 'info');
+                const previous = sessions;
+                locallyDeletedSessionIdsRef.current.add(id);
+                // Remove immediately so the click feels responsive; the slow
+                // part (backend delete) runs in the background.
+                setSessions((prev) => prev.filter((s) => s.id !== id));
+                try {
+                  await deleteHistorySession(uid, id);
+                  showToast('Session deleted.', 'info');
+                } catch (error) {
+                  locallyDeletedSessionIdsRef.current.delete(id);
+                  setSessions(previous);
+                  showToast(
+                    error instanceof Error ? `Could not delete session: ${error.message}` : 'Could not delete session.',
+                    'error',
+                  );
+                }
               }}
               onUpdateNote={async (id, note) => {
                 const target = sessions.find((s) => s.id === id);
                 if (!target) return;
+                setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, note } : s)));
                 await saveHistorySession(uid, { ...target, note });
-                const updated = await loadHistorySessions(uid);
-                setSessions(updated);
               }}
             />
           )}
