@@ -1,5 +1,6 @@
 import type { ScrapedLead, ScraperSettings } from '../types/lead';
 import { ALL_COLUMNS } from './columns';
+import { apiRequest } from './apiClient';
 
 export function filterLeadsForExport(
   leads: ScrapedLead[],
@@ -115,4 +116,41 @@ export async function copyTsvForSheets(
   const tsv = [header, ...rows].join('\n');
   await navigator.clipboard.writeText(tsv);
   return filtered.length;
+}
+
+export interface SendToPulseFlowResult {
+  listId: string;
+  listName: string;
+  sent: number;
+  imported: number;
+  excludedClosed: number;
+  excludedDuplicates: number;
+  excludedPreviouslyContacted: number;
+}
+
+/**
+ * Send leads to Pulse Flow (the sender platform) as a new lead list.
+ * Goes through the ZeusScrape backend, which forwards the signed-in user's
+ * Firebase ID token — so leads land in that user's Pulse Flow workspace.
+ * Respects the same Export Filters as CSV/Excel export.
+ */
+export async function sendLeadsToPulseFlow(
+  leads: ScrapedLead[],
+  settings: ScraperSettings,
+  listName?: string
+): Promise<SendToPulseFlowResult> {
+  const filtered = filterLeadsForExport(leads, settings);
+  if (filtered.length === 0) {
+    throw new Error('All leads were excluded by your current Export Filters in Settings.');
+  }
+  return apiRequest<SendToPulseFlowResult>('/api/data/leads/send-to-pulseflow', {
+    method: 'POST',
+    body: JSON.stringify({
+      leads: filtered,
+      listName: listName || `ZeusScrape ${new Date().toISOString().slice(0, 10)}`,
+      excludeClosed: true,
+      deduplicate: true,
+      excludePreviouslyContacted: false,
+    }),
+  });
 }
