@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronRight, MoreHorizontal, ArrowUpRight } from 'lucide-react';
 import type { ScrapedLead, ScrapeHistorySession, ScraperSettings } from '../types/lead';
 import type { QuickFilter } from './ResultsTable';
+import { ExportMenu } from './ExportMenu';
 
 interface DashboardViewProps {
   leads: ScrapedLead[];
@@ -11,6 +12,9 @@ interface DashboardViewProps {
   onNavigateTab: (tab: 'dashboard' | 'scraper' | 'insights' | 'history' | 'settings') => void;
   onOpenLeadsWithFilter: (filter: QuickFilter) => void;
   onExportCsv: () => void;
+  onExportExcel?: () => void;
+  onSendToPulseFlow?: () => void;
+  sendingToPulseFlow?: boolean;
   onEnrichWebsites: () => void;
 }
 
@@ -22,6 +26,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
   onOpenLeadsWithFilter,
   onExportCsv,
+  onExportExcel,
+  onSendToPulseFlow,
+  sendingToPulseFlow = false,
   onEnrichWebsites,
 }) => {
   const [focusedStage, setFocusedStage] = useState<'emails' | 'websites' | 'phones' | 'all'>('emails');
@@ -394,13 +401,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Lead Categories
             </h3>
-            <button
-              type="button"
-              onClick={onExportCsv}
-              className="text-xs font-medium text-[#5B3DF5] hover:underline"
-            >
-              + Export CSV
-            </button>
+            {onSendToPulseFlow ? (
+              <ExportMenu
+                compact
+                label="Export"
+                onExportCsv={onExportCsv}
+                onExportExcel={onExportExcel}
+                onSendToPulseFlow={onSendToPulseFlow}
+                sending={sendingToPulseFlow}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={onExportCsv}
+                className="text-xs font-medium text-[#5B3DF5] hover:underline"
+              >
+                + Export CSV
+              </button>
+            )}
           </div>
 
           <div className="mt-4 flex items-center gap-6">
