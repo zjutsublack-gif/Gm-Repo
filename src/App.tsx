@@ -36,7 +36,6 @@ import {
   DEFAULT_SETTINGS,
   clearActiveLeads,
   deleteHistorySession,
-  findDuplicateHistorySession,
   loadActiveLeads,
   loadHistorySessions,
   loadInterruptedSession,
@@ -50,7 +49,6 @@ import {
   auth,
   ensureUserProfile,
   isSuperAdminEmail,
-  saveCloudSessionSummary,
   signOutUser,
   subscribeUserProfile,
   type UserProfile,
@@ -380,52 +378,6 @@ export default function App() {
     return { total, emails, phones, avgSeo };
   }, [leads]);
 
-  const archiveLeadsToHistory = async (
-    leadsToSave: ScrapedLead[],
-    usedKeywords: string[],
-    notePrefix = ''
-  ) => {
-    if (leadsToSave.length === 0 || !activeUid) return;
-    const emailsFound = leadsToSave.filter((l) => !!l.email1 || !!l.email2).length;
-    const phonesFound = leadsToSave.filter((l) => !!l.phoneStandardFormat || !!l.phone).length;
-    const scored = leadsToSave.filter((l) => l.localSeoScore != null);
-    const avgSeoScore =
-      scored.length > 0
-        ? Math.round(scored.reduce((s, l) => s + (l.localSeoScore || 0), 0) / scored.length)
-        : null;
-
-    const derivedKeywords =
-      usedKeywords.length > 0
-        ? usedKeywords
-        : [...new Set(leadsToSave.map((l) => l.keyword).filter(Boolean))];
-
-    const session: ScrapeHistorySession = {
-      id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      createdAt: Date.now(),
-      note: notePrefix || derivedKeywords.slice(0, 2).join(', ') || 'Scrape Session',
-      keywords: derivedKeywords,
-      totalLeads: leadsToSave.length,
-      uniqueLeads: leadsToSave.length,
-      emailsFound,
-      phonesFound,
-      avgSeoScore,
-      leads: leadsToSave,
-    };
-
-    // The backend already auto-archives every completed scrape job. Saving the
-    // same scrape again here (e.g. from Clear Results) created duplicate
-    // History rows, so skip when an identical recent session already exists.
-    if (findDuplicateHistorySession(sessions, session)) return;
-
-    await saveHistorySession(activeUid, session);
-    setSessions((prev) =>
-      findDuplicateHistorySession(prev, session)
-        ? prev
-        : [session, ...prev].sort((a, b) => b.createdAt - a.createdAt),
-    );
-    void saveCloudSessionSummary(activeUid, session).catch(() => {});
-  };
-
   const executeScrape = async (keywords: string[], startIndex = 0, baseLeads: ScrapedLead[] = leads) => {
     if (!activeUid || userProfile?.status !== 'active') return;
     if (keywords.length === 0) {
@@ -642,14 +594,15 @@ export default function App() {
 
   const handleClearResults = async () => {
     if (leads.length === 0 || !activeUid) return;
-    const keywords = parseKeywordList(keywordInput);
-    await archiveLeadsToHistory(leads, keywords);
+    // Clear only empties the workspace table. Completed scrapes are already
+    // saved to History by the backend when the job finishes, so archiving
+    // here again just created duplicate History copies.
     await clearActiveLeads(activeUid);
     saveInterruptedSession(activeUid, null);
     setInterrupted(null);
     setLeads([]);
     setElapsedSeconds(0);
-    showToast('Results archived to History and workspace cleared.', 'info');
+    showToast('Workspace cleared.', 'info');
   };
 
   const handleExportCsv = () => {
@@ -1327,17 +1280,16 @@ export default function App() {
                 showToast(`Loaded ${session.uniqueLeads.toLocaleString()} leads from history.`, 'success');
               }}
               onDeleteSession={async (id) => {
-                const previous = sessions;
                 locallyDeletedSessionIdsRef.current.add(id);
-                // Remove immediately so the click feels responsive; the slow
-                // part (backend delete) runs in the background.
-                setSessions((prev) => prev.filter((s) => s.id !== id));
                 try {
+                  // HistoryView shows a spinner on this row's delete button
+                  // while this awaits the backend database delete. The row
+                  // is removed only after the backend confirms.
                   await deleteHistorySession(uid, id);
+                  setSessions((prev) => prev.filter((s) => s.id !== id));
                   showToast('Session deleted.', 'info');
                 } catch (error) {
                   locallyDeletedSessionIdsRef.current.delete(id);
-                  setSessions(previous);
                   showToast(
                     error instanceof Error ? `Could not delete session: ${error.message}` : 'Could not delete session.',
                     'error',
